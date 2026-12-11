@@ -165,3 +165,74 @@ test('badge moves when another plugin adds tags later', async () => {
   await wait(500);
   assert.strictEqual(b.style.top, '48px');
 });
+
+test('invalid color values fall back to defaults and cannot inject CSS', async () => {
+  const api = { getCurrentUserId: () => 'u', getUrl: (p) => p, getJSON: async () => ({ B: { have: 1, total: 2 } }) };
+  const w = badgePage(card('Season', 'B'), {
+    serverStats: true,
+    highlightMissing: true,
+    incompleteColor: '#c62828}body{display:none}/*',
+    completeColor: 'red;background:url(evil)'
+  }, api);
+  await wait();
+  assert.doesNotMatch(w.document.head.innerHTML, /display:none/);
+  assert.match(w.document.head.innerHTML, /--sb-missing:#c62828/);
+  const b = w.document.querySelector('.season-complete-badge');
+  assert.strictEqual(b.style.background, 'rgb(198, 40, 40)');
+});
+
+test('transient non-404 server error does not permanently disable serverStats', async () => {
+  let serverCalls = 0;
+  const api = {
+    getCurrentUserId: () => 'u',
+    getUrl: (p) => p,
+    getJSON: async (url) => {
+      if (url.startsWith('SeasonBadge')) {
+        serverCalls++;
+        if (serverCalls === 1) throw new Error('502 Bad Gateway');
+        return { B: { have: 1, total: 2 } };
+      }
+      return { Items: episodes };
+    },
+    getItem: async () => ({ SeriesId: 'S1' })
+  };
+  const w = badgePage(card('Season', 'A'), { serverStats: true }, api);
+  await wait();
+  assert.deepStrictEqual(badges(w), ['A=✓ 2']);
+  w.document.body.insertAdjacentHTML('beforeend', card('Season', 'B'));
+  await wait(500);
+  assert.strictEqual(serverCalls, 2);
+  assert.deepStrictEqual(badges(w), ['A=✓ 2', 'B=1/2']);
+});
+
+test('hidden card dodges once it gets layout', async () => {
+  const api = { getCurrentUserId: () => 'u', getUrl: (p) => p, getJSON: async () => ({ B: { have: 1, total: 2 } }) };
+  const w = badgePage('', { serverStats: true }, api);
+  fakeLayout(w);
+  w.document.body.insertAdjacentHTML('beforeend',
+    '<div class="card" data-type="Season" data-id="B"><div class="cardImageContainer" data-rect="0,0,0,0">' +
+    '<div class="quality-tags" style="position:absolute" data-rect="4,4,60,40"></div></div></div>');
+  await wait(500);
+  const b = w.document.querySelector('.season-complete-badge');
+  assert.strictEqual(b.style.top, '0.4em');
+  w.document.querySelector('.cardImageContainer').dataset.rect = '0,0,200,300';
+  w.document.body.insertAdjacentHTML('beforeend', '<span></span>');
+  await wait(500);
+  assert.strictEqual(b.style.top, '48px');
+});
+
+test('cache is scoped per user in SPA sessions', async () => {
+  let currentUser = 'user-1';
+  const api = {
+    getCurrentUserId: () => currentUser,
+    getUrl: (p) => p,
+    getJSON: async () => (currentUser === 'user-1' ? { A: { have: 1, total: 2 } } : { A: { have: 2, total: 2 } })
+  };
+  const w = badgePage(card('Season', 'A'), { serverStats: true }, api);
+  await wait();
+  assert.deepStrictEqual(badges(w), ['A=1/2']);
+  currentUser = 'user-2';
+  w.document.body.innerHTML = card('Season', 'A');
+  await wait(500);
+  assert.deepStrictEqual(badges(w), ['A=✓ 2']);
+});

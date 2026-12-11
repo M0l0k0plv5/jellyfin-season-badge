@@ -38,10 +38,15 @@
     <script type="text/javascript">
         (function () {
             const pluginId = '4298b1d5-858b-4417-98aa-bb6c6895b61c';
+            const DEFAULT_COLOR = '#c62828';
             const page = document.querySelector('#seasonBadgeIncompletePage');
             const $ = function (sel) { return page.querySelector(sel); };
+            const norm = function (id) { return String(id || '').replace(/-/g, '').toLowerCase(); };
+            const safeColor = function (value, fallback) {
+                return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
+            };
             let series = [];
-            let color = '#c62828';
+            let color = DEFAULT_COLOR;
 
             function el(tag, css, text) {
                 const e = document.createElement(tag);
@@ -71,8 +76,11 @@
             }
 
             function csvField(v) {
-                const t = v === null || v === undefined ? '' : String(v);
-                return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+                let t = v === null || v === undefined ? '' : String(v);
+                if (/^[=+\-@\t\r]/.test(t)) {
+                    t = "'" + t;
+                }
+                return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
             }
 
             function asCsv(list) {
@@ -87,23 +95,34 @@
 
             function copyText(text, button) {
                 const done = function () {
-                    const label = button.textContent;
+                    if (!button.dataset.label) {
+                        button.dataset.label = button.textContent;
+                    }
+                    clearTimeout(button._copyTimer);
                     button.textContent = 'Copied';
-                    setTimeout(function () { button.textContent = label; }, 1500);
+                    button._copyTimer = setTimeout(function () {
+                        button.textContent = button.dataset.label;
+                    }, 1500);
+                };
+                const fallbackCopy = function () {
+                    // Fallback for Jellyfin served over plain http or denied clipboard permission
+                    const area = document.createElement('textarea');
+                    area.value = text;
+                    area.style.cssText = 'position:fixed;opacity:0;';
+                    document.body.appendChild(area);
+                    area.select();
+                    try {
+                        document.execCommand('copy');
+                    } finally {
+                        area.remove();
+                    }
+                    done();
                 };
                 if (navigator.clipboard && window.isSecureContext) {
-                    navigator.clipboard.writeText(text).then(done);
+                    navigator.clipboard.writeText(text).then(done, fallbackCopy);
                     return;
                 }
-                // Fallback for Jellyfin served over plain http
-                const area = document.createElement('textarea');
-                area.value = text;
-                area.style.cssText = 'position:fixed;opacity:0;';
-                document.body.appendChild(area);
-                area.select();
-                document.execCommand('copy');
-                area.remove();
-                done();
+                fallbackCopy();
             }
 
             function downloadCsv(list) {
@@ -120,9 +139,10 @@
             function sorted(list) {
                 const mode = $('#sbSort').value;
                 const missing = function (s) { return s.total - s.have; };
+                const ratio = function (s) { return s.total ? s.have / s.total : 1; };
                 return list.slice().sort(function (a, b) {
                     if (mode === 'name') return a.name.localeCompare(b.name);
-                    if (mode === 'percent') return (a.have / a.total) - (b.have / b.total) || a.name.localeCompare(b.name);
+                    if (mode === 'percent') return ratio(a) - ratio(b) || a.name.localeCompare(b.name);
                     return missing(b) - missing(a) || a.name.localeCompare(b.name);
                 });
             }
@@ -131,13 +151,20 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     const ids = config.ExcludedSeriesIds || [];
-                    if (ids.indexOf(item.id) === -1) ids.push(item.id);
+                    if (!ids.some(function (id) { return norm(id) === norm(item.id); })) {
+                        ids.push(item.id);
+                    }
                     config.ExcludedSeriesIds = ids;
                     return ApiClient.updatePluginConfiguration(pluginId, config);
                 }).then(function () {
-                    series = series.filter(function (s) { return s.id !== item.id; });
+                    series = series.filter(function (s) { return norm(s.id) !== norm(item.id); });
                     row.remove();
                     renderSummary();
+                }).catch(function (e) {
+                    console.error('[season-badge]', e);
+                    if (window.Dashboard && typeof Dashboard.alert === 'function') {
+                        Dashboard.alert('Could not exclude series.');
+                    }
                 }).finally(function () {
                     Dashboard.hideLoadingMsg();
                 });
@@ -148,18 +175,21 @@
                 const main = el('div', 'flex:1;min-width:0;');
 
                 const title = el('a', 'font-weight:600;color:inherit;text-decoration:none;', item.name + (item.year ? ' (' + item.year + ')' : ''));
-                title.href = '#/details?id=' + item.id;
+                title.href = '#/details?id=' + encodeURIComponent(item.id);
                 main.appendChild(title);
 
                 const bar = el('div', 'height:.4em;border-radius:.2em;background:rgba(128,128,128,.25);margin:.4em 0;max-width:24em;');
-                bar.appendChild(el('div', 'height:100%;border-radius:.2em;background:' + color + ';width:' + Math.round(100 * item.have / item.total) + '%;'));
+                const pct = item.total ? Math.round(100 * item.have / item.total) : 0;
+                const fill = el('div', 'height:100%;border-radius:.2em;width:' + pct + '%;');
+                fill.style.background = color;
+                bar.appendChild(fill);
                 main.appendChild(bar);
 
                 const chips = el('div', 'display:flex;flex-wrap:wrap;gap:.4em;');
                 item.seasons.forEach(function (s) {
                     const chip = el('a', 'font-size:.85em;padding:.1em .6em;border-radius:1em;background:rgba(128,128,128,.2);color:inherit;text-decoration:none;',
                         s.name + ': ' + s.have + '/' + s.total);
-                    chip.href = '#/details?id=' + s.id;
+                    chip.href = '#/details?id=' + encodeURIComponent(s.id);
                     chips.appendChild(chip);
                 });
                 main.appendChild(chips);
@@ -168,10 +198,13 @@
                 if (missing.length) {
                     const toggle = el('a', 'display:inline-block;margin-top:.4em;font-size:.85em;cursor:pointer;opacity:.8;text-decoration:underline;',
                         'Show ' + missing.length + ' missing episode' + (missing.length === 1 ? '' : 's'));
+                    toggle.href = '#';
+                    toggle.setAttribute('role', 'button');
+                    toggle.setAttribute('aria-expanded', 'false');
                     const details = el('div', 'display:none;margin-top:.4em;font-size:.9em;');
                     missing.forEach(function (e) {
                         const line = el('a', 'display:block;color:inherit;text-decoration:none;padding:.1em 0;', episodeLabel(e));
-                        line.href = '#/details?id=' + e.id;
+                        line.href = '#/details?id=' + encodeURIComponent(e.id);
                         details.appendChild(line);
                     });
                     const copy = el('button', 'margin-top:.4em;', 'Copy');
@@ -180,9 +213,11 @@
                     copy.className = 'raised button-alt emby-button';
                     copy.addEventListener('click', function () { copyText(asText([item]), copy); });
                     details.appendChild(copy);
-                    toggle.addEventListener('click', function () {
+                    toggle.addEventListener('click', function (ev) {
+                        ev.preventDefault();
                         const open = details.style.display === 'none';
                         details.style.display = open ? '' : 'none';
+                        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
                         toggle.textContent = (open ? 'Hide ' : 'Show ') + missing.length + ' missing episode' + (missing.length === 1 ? '' : 's');
                     });
                     main.appendChild(toggle);
@@ -233,7 +268,7 @@
                     ApiClient.getJSON(ApiClient.getUrl('SeasonBadge/Health')).catch(function () { return null; })
                 ]).then(function (results) {
                     series = results[0] || [];
-                    color = results[1].IncompleteColor || color;
+                    color = safeColor(results[1].IncompleteColor, DEFAULT_COLOR);
                     renderSummary();
                     if (!series.length && results[2] && results[2].missingEpisodes === 0) {
                         $('#sbSummary').textContent = 'No missing-episode placeholders found, so nothing can be counted yet. Enable a metadata provider that creates them (e.g. TheTVDB plugin: Missing Episode Fetcher) and refresh your TV library metadata.';

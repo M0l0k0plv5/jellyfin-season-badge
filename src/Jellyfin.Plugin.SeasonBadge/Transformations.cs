@@ -28,9 +28,9 @@ public static class Transformations
         return reader.ReadToEnd();
     });
 
-    public static string IndexHtml(PatchRequestPayload payload)
+    public static string IndexHtml(PatchRequestPayload? payload)
     {
-        string html = payload.Contents ?? string.Empty;
+        string html = payload?.Contents ?? string.Empty;
         if (html.Contains(Marker, StringComparison.Ordinal))
         {
             return html;
@@ -51,18 +51,19 @@ public static class Transformations
                 cfg.IncludeSpecials,
                 cfg.HideComplete,
                 HighlightMissing = cfg.HighlightMissingEpisodes,
-                cfg.Position,
-                cfg.CompleteColor,
-                cfg.IncompleteColor,
-                cfg.ExcludedLibraryIds,
-                cfg.ExcludedSeriesIds,
+                Position = PluginConfiguration.SanitizePosition(cfg.Position),
+                CompleteColor = PluginConfiguration.SanitizeColor(cfg.CompleteColor, PluginConfiguration.DefaultCompleteColor),
+                IncompleteColor = PluginConfiguration.SanitizeColor(cfg.IncompleteColor, PluginConfiguration.DefaultIncompleteColor),
+                ExcludedLibraryIds = cfg.ExcludedLibraryIds ?? Array.Empty<string>(),
+                ExcludedSeriesIds = cfg.ExcludedSeriesIds ?? Array.Empty<string>(),
                 ServerStats = true
             },
             JsonOptions);
 
+        string safeScript = Script.Value.Replace("</script", "<\\/script", StringComparison.OrdinalIgnoreCase);
         string injection = Marker
             + "<script>window.SeasonBadgeConfig=" + json + ";</script>"
-            + "<script>" + Script.Value + "</script>";
+            + "<script>" + safeScript + "</script>";
 
         return html.Insert(index, injection);
     }

@@ -1,14 +1,23 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { afterEach } = require('node:test');
 const { JSDOM, VirtualConsole } = require('jsdom');
 
 const root = path.join(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const wait = (ms = 400) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const openDoms = [];
+afterEach(() => {
+  while (openDoms.length) {
+    openDoms.pop().window.close();
+  }
+});
+
 // Runs season-badge.js against a page containing the given cards.
 function badgePage(cardsHtml, config, apiClient) {
   const dom = new JSDOM(`<!DOCTYPE html><head></head><body>${cardsHtml}</body>`, { runScripts: 'outside-only' });
+  openDoms.push(dom);
   const w = dom.window;
   if (config) w.SeasonBadgeConfig = config;
   w.ApiClient = apiClient;
@@ -40,6 +49,7 @@ function pluginPage(file, api) {
       w.ApiClient = api;
     }
   });
+  openDoms.push(dom);
   const w = dom.window;
   w.document.querySelector('[data-role="page"]').dispatchEvent(new w.Event('pageshow'));
   return { w, d: w.document, dashboard };

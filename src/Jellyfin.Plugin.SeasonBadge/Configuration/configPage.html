@@ -99,8 +99,16 @@
             const pluginId = '4298b1d5-858b-4417-98aa-bb6c6895b61c';
             const page = document.querySelector('#seasonBadgeConfigPage');
             const $ = function (sel) { return page.querySelector(sel); };
+            const norm = function (id) { return String(id || '').replace(/-/g, '').toLowerCase(); };
             let excludedSeries = []; // [{ Id, Name }]
             let searchTimer;
+            let searchSeq = 0;
+
+            function showError(msg) {
+                if (window.Dashboard && typeof Dashboard.alert === 'function') {
+                    Dashboard.alert(msg);
+                }
+            }
 
             function seriesRow(item, buttonText, onClick) {
                 const row = document.createElement('div');
@@ -127,7 +135,7 @@
                 }
                 excludedSeries.forEach(function (item) {
                     box.appendChild(seriesRow(item, 'Remove', function () {
-                        excludedSeries = excludedSeries.filter(function (s) { return s.Id !== item.Id; });
+                        excludedSeries = excludedSeries.filter(function (s) { return norm(s.Id) !== norm(item.Id); });
                         renderExcludedSeries();
                     }));
                 });
@@ -136,6 +144,7 @@
             function searchSeries() {
                 const term = $('#sbSeriesSearch').value.trim();
                 const box = $('#sbSeriesResults');
+                const seq = ++searchSeq;
                 if (term.length < 2) {
                     box.innerHTML = '';
                     return;
@@ -147,9 +156,10 @@
                     Limit: 10,
                     Fields: 'ProductionYear'
                 }).then(function (res) {
+                    if (seq !== searchSeq) return;
                     box.innerHTML = '';
                     (res.Items || []).forEach(function (item) {
-                        if (excludedSeries.some(function (s) { return s.Id === item.Id; })) return;
+                        if (excludedSeries.some(function (s) { return norm(s.Id) === norm(item.Id); })) return;
                         box.appendChild(seriesRow(item, 'Exclude', function () {
                             excludedSeries.push({ Id: item.Id, Name: item.Name, ProductionYear: item.ProductionYear });
                             renderExcludedSeries();
@@ -157,6 +167,8 @@
                             box.innerHTML = '';
                         }));
                     });
+                }).catch(function (e) {
+                    console.error('[season-badge]', e);
                 });
             }
 
@@ -168,6 +180,7 @@
             function renderLibraries(folders, excluded) {
                 const box = $('#sbLibraries');
                 box.innerHTML = '';
+                const excludedSet = new Set((excluded || []).map(norm));
                 folders
                     .filter(function (f) { return f.CollectionType === 'tvshows' || !f.CollectionType; })
                     .forEach(function (f) {
@@ -180,7 +193,7 @@
                         input.setAttribute('is', 'emby-checkbox');
                         input.className = 'sbLibrary';
                         input.dataset.id = f.ItemId;
-                        input.checked = excluded.indexOf(f.ItemId) === -1;
+                        input.checked = !excludedSet.has(norm(f.ItemId));
                         const span = document.createElement('span');
                         span.textContent = f.Name;
                         label.appendChild(input);
@@ -207,21 +220,29 @@
                     $('#sbIncompleteColor').value = config.IncompleteColor || '#c62828';
                     renderLibraries(results[1] || [], config.ExcludedLibraryIds || []);
                     const ids = config.ExcludedSeriesIds || [];
-                    excludedSeries = [];
+                    excludedSeries = ids.map(function (id) {
+                        return { Id: id, Name: 'Unknown series (' + id + ')' };
+                    });
                     renderExcludedSeries();
-                    if (ids.length) {
-                        ApiClient.getItems(ApiClient.getCurrentUserId(), { Ids: ids.join(','), Fields: 'ProductionYear' }).then(function (res) {
-                            const found = res.Items || [];
-                            excludedSeries = ids.map(function (id) {
-                                const item = found.find(function (i) { return i.Id === id; });
-                                return item ? { Id: id, Name: item.Name, ProductionYear: item.ProductionYear } : { Id: id, Name: 'Unknown series (' + id + ')' };
-                            });
-                            renderExcludedSeries();
-                        });
-                    }
+
                     ApiClient.getJSON(ApiClient.getUrl('SeasonBadge/Health')).then(function (health) {
                         $('#sbHealthWarning').style.display = health && health.missingEpisodes === 0 ? '' : 'none';
                     }).catch(function () {});
+
+                    if (!ids.length) return;
+                    return ApiClient.getItems(ApiClient.getCurrentUserId(), { Ids: ids.join(','), Fields: 'ProductionYear' }).then(function (res) {
+                        const found = res.Items || [];
+                        excludedSeries = ids.map(function (id) {
+                            const item = found.find(function (i) { return norm(i.Id) === norm(id); });
+                            return item ? { Id: id, Name: item.Name, ProductionYear: item.ProductionYear } : { Id: id, Name: 'Unknown series (' + id + ')' };
+                        });
+                        renderExcludedSeries();
+                    }).catch(function (e) {
+                        console.error('[season-badge]', e);
+                    });
+                }).catch(function (e) {
+                    console.error('[season-badge]', e);
+                    showError('Could not load Season Badge settings.');
                 }).finally(function () {
                     Dashboard.hideLoadingMsg();
                 });
@@ -246,6 +267,9 @@
                     return ApiClient.updatePluginConfiguration(pluginId, config);
                 }).then(function (result) {
                     Dashboard.processPluginConfigurationUpdateResult(result);
+                }).catch(function (err) {
+                    console.error('[season-badge]', err);
+                    showError('Could not save Season Badge settings.');
                 }).finally(function () {
                     Dashboard.hideLoadingMsg();
                 });

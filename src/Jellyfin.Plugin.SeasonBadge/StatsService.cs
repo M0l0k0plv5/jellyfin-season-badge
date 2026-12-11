@@ -39,6 +39,8 @@ public sealed class SeriesStats
 {
     public Dictionary<Guid, Counts> Seasons { get; } = new();
 
+    public HashSet<Guid> SpecialSeasonIds { get; } = new();
+
     public Counts All { get; } = new();
 
     public Counts Specials { get; } = new();
@@ -54,10 +56,11 @@ public sealed class SeriesStats
 }
 
 /// <summary>
-/// Computes and caches episode counts. The cache is cleared whenever episodes, seasons or series change.
+/// Computes and caches episode counts. The cache is invalidated whenever episodes, seasons or series change.
 /// </summary>
 public sealed class StatsService : IDisposable
 {
+    private const int MaxCacheEntries = 2000;
     private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(10);
 
     private readonly ILibraryManager _libraryManager;
@@ -73,14 +76,20 @@ public sealed class StatsService : IDisposable
 
     public SeriesStats GetSeriesStats(Series series, User user)
     {
+        DateTime now = DateTime.UtcNow;
         (Guid, Guid) key = (user.Id, series.Id);
-        if (_cache.TryGetValue(key, out var entry) && DateTime.UtcNow - entry.Created < MaxAge)
+        if (_cache.TryGetValue(key, out var entry) && now - entry.Created < MaxAge)
         {
             return entry.Stats;
         }
 
+        if (_cache.Count >= MaxCacheEntries)
+        {
+            PruneCache(now);
+        }
+
         SeriesStats stats = Compute(series, user);
-        _cache[key] = (DateTime.UtcNow, stats);
+        _cache[key] = (now, stats);
         return stats;
     }
 
@@ -114,7 +123,13 @@ public sealed class StatsService : IDisposable
             }
 
             bool missing = episode.IsMissingEpisode;
-            bool aired = episode.PremiereDate.HasValue && episode.PremiereDate.Value <= now;
+            DateTime? premiereUtc = episode.PremiereDate switch
+            {
+                DateTime dt when dt.Kind == DateTimeKind.Local => dt.ToUniversalTime(),
+                DateTime dt => dt,
+                _ => null
+            };
+            bool aired = premiereUtc.HasValue && premiereUtc.Value <= now;
             if (missing && !aired)
             {
                 // Unaired or undated placeholder
@@ -122,13 +137,21 @@ public sealed class StatsService : IDisposable
             }
 
             Guid seasonId = episode.SeasonId != Guid.Empty ? episode.SeasonId : episode.FindSeasonId();
-            if (!stats.Seasons.TryGetValue(seasonId, out Counts? season))
+            if (seasonId != Guid.Empty)
             {
-                season = new Counts();
-                stats.Seasons[seasonId] = season;
+                if (!stats.Seasons.TryGetValue(seasonId, out Counts? season))
+                {
+                    season = new Counts();
+                    stats.Seasons[seasonId] = season;
+                }
+
+                season.Add(!missing);
+                if (episode.ParentIndexNumber == 0)
+                {
+                    stats.SpecialSeasonIds.Add(seasonId);
+                }
             }
 
-            season.Add(!missing);
             stats.All.Add(!missing);
             if (episode.ParentIndexNumber == 0)
             {
@@ -137,18 +160,56 @@ public sealed class StatsService : IDisposable
 
             if (missing)
             {
-                stats.Missing.Add(new MissingEpisode(episode.Id, episode.ParentIndexNumber, episode.IndexNumber, episode.Name, episode.PremiereDate));
+                stats.Missing.Add(new MissingEpisode(episode.Id, episode.ParentIndexNumber, episode.IndexNumber, episode.Name, premiereUtc));
             }
         }
 
         return stats;
     }
 
-    private void OnLibraryChanged(object? sender, ItemChangeEventArgs e)
+    private void PruneCache(DateTime now)
     {
-        if (e.Item is Episode or Season or Series)
+        foreach (var kv in _cache)
+        {
+            if (now - kv.Value.Created >= MaxAge)
+            {
+                _cache.TryRemove(kv.Key, out _);
+            }
+        }
+
+        if (_cache.Count >= MaxCacheEntries)
         {
             _cache.Clear();
+        }
+    }
+
+    private void OnLibraryChanged(object? sender, ItemChangeEventArgs e)
+    {
+        Guid seriesId = e.Item switch
+        {
+            Series series => series.Id,
+            Season season => season.SeriesId != Guid.Empty ? season.SeriesId : season.FindSeriesId(),
+            Episode episode => episode.SeriesId != Guid.Empty ? episode.SeriesId : episode.FindSeriesId(),
+            _ => Guid.Empty
+        };
+
+        if (e.Item is not (Episode or Season or Series))
+        {
+            return;
+        }
+
+        if (seriesId == Guid.Empty)
+        {
+            _cache.Clear();
+            return;
+        }
+
+        foreach (var key in _cache.Keys)
+        {
+            if (key.SeriesId == seriesId)
+            {
+                _cache.TryRemove(key, out _);
+            }
         }
     }
 }

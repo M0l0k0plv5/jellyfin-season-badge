@@ -74,7 +74,7 @@ Nothing in your library is changed; the plugin only reads data.
 
 - Web client only. Native TV apps won't show badges.
 - Episodes without an air date are treated as unaired.
-- The missing-episode highlight needs a browser with CSS `:has()` support (all current browsers).
+- The missing-episode highlight needs a browser with CSS `:has()` and `color-mix()` support (all current browsers).
 
 ## Development
 

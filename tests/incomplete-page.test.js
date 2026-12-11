@@ -90,3 +90,62 @@ test('ignore adds the series to the exclusion list', async () => {
   assert.deepStrictEqual(Array.from(state.config.ExcludedSeriesIds), ['x', 'a1']);
   assert.deepStrictEqual(rowTitles(d), ['Die Sopranos (1999)']);
 });
+
+test('CSV export neutralizes formula injection and quotes CR characters', async () => {
+  const tricky = [{
+    id: 'c3', name: '=CMD()', year: 2020, have: 0, total: 2,
+    seasons: [{ id: 's1', name: 'Season 1', index: 1, have: 0, total: 2 }],
+    missing: [
+      { id: 'e1', season: 1, episode: 1, name: '-30-', airDate: '2020-01-01' },
+      { id: 'e2', season: 1, episode: 2, name: 'Line1\rLine2', airDate: null }
+    ]
+  }];
+  const customApi = {
+    getUrl: (p) => p,
+    getJSON: async (url) => (url.endsWith('Incomplete') ? tricky : { missingEpisodes: 2 }),
+    getPluginConfiguration: async () => ({ IncompleteColor: 'not-a-color;bad:1' }),
+    updatePluginConfiguration: async () => ({})
+  };
+  const { w, d } = pluginPage(PAGE, customApi);
+  await wait(200);
+
+  // Invalid color falls back to default red
+  const barFill = d.querySelector('#sbList > div > div > div > div');
+  assert.strictEqual(barFill.style.background, 'rgb(198, 40, 40)');
+
+  let csv = null;
+  w.URL.createObjectURL = (blob) => {
+    const reader = new w.FileReader();
+    reader.onload = () => { csv = reader.result.replace(/^\ufeff/, ''); };
+    reader.readAsText(blob);
+    return 'blob:x';
+  };
+  w.URL.revokeObjectURL = () => {};
+  d.querySelector('#sbExport').click();
+  await wait(50);
+  assert.ok(csv.includes("'=CMD(),2020,1,1,'-30-,2020-01-01"));
+  assert.ok(csv.includes('"Line1\rLine2"'));
+});
+
+test('double-clicking Copy preserves original button label', async () => {
+  const { w, d } = pluginPage(PAGE, api({ config: {} }));
+  await wait(200);
+  w.document.execCommand = () => true;
+  const btn = d.querySelector('#sbCopyAll');
+  assert.strictEqual(btn.textContent, 'Copy list');
+  btn.click();
+  assert.strictEqual(btn.textContent, 'Copied');
+  btn.click();
+  assert.strictEqual(btn.textContent, 'Copied');
+  await wait(1600);
+  assert.strictEqual(btn.textContent, 'Copy list');
+});
+
+test('ignore deduplicates GUIDs regardless of casing or dashes', async () => {
+  const state = { config: { ExcludedSeriesIds: ['A-1'] } };
+  const { d } = pluginPage(PAGE, api(state));
+  await wait(200);
+  [...d.querySelectorAll('#sbList button')].find((b) => b.textContent === 'Ignore').click();
+  await wait(50);
+  assert.deepStrictEqual(Array.from(state.config.ExcludedSeriesIds), ['A-1']);
+});

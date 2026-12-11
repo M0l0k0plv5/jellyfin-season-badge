@@ -65,7 +65,7 @@ public class SeasonBadgeController : ControllerBase
     /// Gets have/total counts for the given season and series ids (comma separated).
     /// </summary>
     [HttpGet("Stats")]
-    public ActionResult<Dictionary<string, BadgeResult>> GetStats([FromQuery] string? ids)
+    public ActionResult<Dictionary<string, BadgeResult>> GetStats([FromQuery] string? ids, CancellationToken cancellationToken)
     {
         User? user = GetUser();
         if (user is null)
@@ -78,9 +78,15 @@ public class SeasonBadgeController : ControllerBase
         HashSet<Guid> excludedSeries = ToGuids(cfg.ExcludedSeriesIds);
         Dictionary<string, BadgeResult> result = new();
 
-        string[] requested = (ids ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (string raw in requested.Take(MaxIds))
+        IEnumerable<string> requested = (ids ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal)
+            .Take(MaxIds);
+
+        foreach (string raw in requested)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (!Guid.TryParse(raw, out Guid id))
             {
                 continue;
@@ -94,7 +100,7 @@ public class SeasonBadgeController : ControllerBase
                 _ => null
             };
 
-            if (item is null || series is null || !item.IsVisible(user) || excludedSeries.Contains(series.Id))
+            if (item is null || series is null || !item.IsVisible(user) || !series.IsVisible(user) || excludedSeries.Contains(series.Id))
             {
                 continue;
             }
@@ -123,7 +129,8 @@ public class SeasonBadgeController : ControllerBase
     /// Lists every series with missing aired episodes, most missing first.
     /// </summary>
     [HttpGet("Incomplete")]
-    public ActionResult<List<IncompleteSeries>> GetIncomplete()
+    [Authorize(Policy = "RequiresElevation")]
+    public ActionResult<List<IncompleteSeries>> GetIncomplete(CancellationToken cancellationToken)
     {
         User? user = GetUser();
         if (user is null)
@@ -144,6 +151,8 @@ public class SeasonBadgeController : ControllerBase
 
         foreach (BaseItem item in allSeries)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (item is not Series series || excludedSeries.Contains(series.Id))
             {
                 continue;
@@ -165,14 +174,15 @@ public class SeasonBadgeController : ControllerBase
             List<IncompleteSeason> seasons = new();
             foreach (KeyValuePair<Guid, Counts> entry in stats.Seasons)
             {
-                if (entry.Value.Have >= entry.Value.Total)
+                if (entry.Key == Guid.Empty || entry.Value.Have >= entry.Value.Total)
                 {
                     continue;
                 }
 
                 BaseItem? season = _libraryManager.GetItemById(entry.Key);
                 int? index = season?.IndexNumber;
-                if (index == 0 && !cfg.IncludeSpecials)
+                bool isSpecialSeason = index == 0 || (index is null && stats.SpecialSeasonIds.Contains(entry.Key));
+                if (isSpecialSeason && !cfg.IncludeSpecials)
                 {
                     continue;
                 }
@@ -210,6 +220,7 @@ public class SeasonBadgeController : ControllerBase
     /// Reports how many missing-episode placeholders exist, so the settings page can warn when there are none.
     /// </summary>
     [HttpGet("Health")]
+    [Authorize(Policy = "RequiresElevation")]
     public ActionResult<HealthResult> GetHealth()
     {
         return new HealthResult(_stats.CountMissingEpisodes());
@@ -221,9 +232,14 @@ public class SeasonBadgeController : ControllerBase
         return Guid.TryParse(claim, out Guid userId) ? _userManager.GetUserById(userId) : null;
     }
 
-    private static HashSet<Guid> ToGuids(IEnumerable<string> values)
+    private static HashSet<Guid> ToGuids(IEnumerable<string>? values)
     {
         HashSet<Guid> set = new();
+        if (values is null)
+        {
+            return set;
+        }
+
         foreach (string value in values)
         {
             if (Guid.TryParse(value, out Guid guid))
