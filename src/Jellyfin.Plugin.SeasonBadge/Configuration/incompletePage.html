@@ -17,6 +17,14 @@
                     <label class="inputLabel" for="sbFilter">Filter</label>
                     <input id="sbFilter" type="text" is="emby-input" autocomplete="off" />
                 </div>
+                <div class="selectContainer" style="min-width:160px;">
+                    <label class="selectLabel" for="sbStatus">Show</label>
+                    <select id="sbStatus" is="emby-select" class="emby-select-withcolor emby-select">
+                        <option value="">All series</option>
+                        <option value="Continuing">Continuing</option>
+                        <option value="Ended">Ended</option>
+                    </select>
+                </div>
                 <div class="selectContainer" style="min-width:200px;">
                     <label class="selectLabel" for="sbSort">Sort by</label>
                     <select id="sbSort" is="emby-select" class="emby-select-withcolor emby-select">
@@ -47,6 +55,7 @@
             };
             let series = [];
             let color = DEFAULT_COLOR;
+            let sonarr = false;
 
             function el(tag, css, text) {
                 const e = document.createElement(tag);
@@ -170,6 +179,37 @@
                 });
             }
 
+            function searchInSonarr(item, button) {
+                button.disabled = true;
+                button.textContent = 'Searching…';
+                ApiClient.ajax({
+                    type: 'POST',
+                    url: ApiClient.getUrl('SeasonBadge/Sonarr/Search'),
+                    data: JSON.stringify({ seriesId: item.id }),
+                    contentType: 'application/json',
+                    dataType: 'json'
+                }).then(function (res) {
+                    button.textContent = res.ok ? 'Sent to Sonarr' : 'Search in Sonarr';
+                    button.disabled = res.ok;
+                    if (window.Dashboard && typeof Dashboard.alert === 'function') {
+                        Dashboard.alert(res.message);
+                    }
+                }).catch(function (e) {
+                    console.error('[season-badge]', e);
+                    button.textContent = 'Search in Sonarr';
+                    button.disabled = false;
+                    if (window.Dashboard && typeof Dashboard.alert === 'function') {
+                        Dashboard.alert('Could not reach the server.');
+                    }
+                });
+            }
+
+            function statusLabel(status) {
+                if (status === 'Continuing') return 'Continuing';
+                if (status === 'Ended') return 'Ended';
+                return '';
+            }
+
             function renderRow(item) {
                 const row = el('div', 'display:flex;gap:1em;align-items:center;padding:.8em 0;border-bottom:1px solid rgba(128,128,128,.25);');
                 const main = el('div', 'flex:1;min-width:0;');
@@ -177,6 +217,13 @@
                 const title = el('a', 'font-weight:600;color:inherit;text-decoration:none;', item.name + (item.year ? ' (' + item.year + ')' : ''));
                 title.href = '#/details?id=' + encodeURIComponent(item.id);
                 main.appendChild(title);
+                const status = statusLabel(item.status);
+                if (status) {
+                    const tag = el('span', 'margin-left:.6em;font-size:.75em;padding:.05em .5em;border-radius:.3em;vertical-align:middle;'
+                        + (status === 'Ended' ? 'background:rgba(128,128,128,.25);' : 'border:1px solid rgba(128,128,128,.5);'), status);
+                    tag.className = 'sbStatusTag';
+                    main.appendChild(tag);
+                }
 
                 const bar = el('div', 'height:.4em;border-radius:.2em;background:rgba(128,128,128,.25);margin:.4em 0;max-width:24em;');
                 const pct = item.total ? Math.round(100 * item.have / item.total) : 0;
@@ -235,22 +282,37 @@
                 btn.className = 'raised button-alt emby-button';
                 btn.addEventListener('click', function () { ignoreSeries(item, row); });
 
+                const buttons = el('div', 'display:flex;flex-direction:column;gap:.4em;');
+                if (sonarr) {
+                    const search = el('button', '', 'Search in Sonarr');
+                    search.type = 'button';
+                    search.title = 'Ask Sonarr to search for the missing episodes of this series';
+                    search.setAttribute('is', 'emby-button');
+                    search.className = 'raised button-alt emby-button sbSonarr';
+                    search.addEventListener('click', function () { searchInSonarr(item, search); });
+                    buttons.appendChild(search);
+                }
+                buttons.appendChild(btn);
+
                 row.appendChild(main);
                 row.appendChild(counts);
-                row.appendChild(btn);
+                row.appendChild(buttons);
                 return row;
             }
 
             function renderSummary() {
                 const missing = series.reduce(function (sum, s) { return sum + s.total - s.have; }, 0);
                 $('#sbSummary').textContent = series.length
-                    ? series.length + ' series with missing episodes, ' + missing + ' episodes missing in total. Unaired episodes and excluded series are not counted.'
+                    ? series.length + ' series with missing episodes, ' + missing + ' episodes missing in total. Unaired episodes, episodes within the grace period and excluded series are not counted.'
                     : 'All series are complete.';
             }
 
             function visible() {
                 const term = $('#sbFilter').value.trim().toLowerCase();
-                return sorted(series).filter(function (s) { return !term || s.name.toLowerCase().indexOf(term) !== -1; });
+                const status = $('#sbStatus').value;
+                return sorted(series).filter(function (s) {
+                    return (!term || s.name.toLowerCase().indexOf(term) !== -1) && (!status || s.status === status);
+                });
             }
 
             function renderList() {
@@ -269,6 +331,7 @@
                 ]).then(function (results) {
                     series = results[0] || [];
                     color = safeColor(results[1].IncompleteColor, DEFAULT_COLOR);
+                    sonarr = !!(results[1].SonarrUrl && results[1].SonarrApiKey);
                     renderSummary();
                     if (!series.length && results[2] && results[2].missingEpisodes === 0) {
                         $('#sbSummary').textContent = 'No missing-episode placeholders found, so nothing can be counted yet. Enable a metadata provider that creates them (e.g. TheTVDB plugin: Missing Episode Fetcher) and refresh your TV library metadata.';
@@ -286,6 +349,7 @@
             $('#sbExport').addEventListener('click', function () { downloadCsv(visible()); });
             $('#sbFilter').addEventListener('input', renderList);
             $('#sbSort').addEventListener('change', renderList);
+            $('#sbStatus').addEventListener('change', renderList);
             page.addEventListener('pageshow', load);
         })();
     </script>

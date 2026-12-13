@@ -10,7 +10,7 @@
             <form id="seasonBadgeConfigForm">
                 <div class="verticalSection">
                     <h2 class="sectionTitle">Season Badge</h2>
-                    <p>Requires the <b>File Transformation</b> plugin. After saving, reload the web client (Ctrl+Shift+R).</p>
+                    <p>Requires the <b>File Transformation</b> plugin. Saved changes reach open web clients within about 30 seconds, no reload needed.</p>
                 </div>
 
                 <div id="sbHealthWarning" class="verticalSection" style="display:none;padding:1em;border-radius:.5em;background:rgba(198,40,40,.15);border-left:4px solid #c62828;">
@@ -51,6 +51,12 @@
                     <div class="fieldDescription checkboxFieldDescription">Marks missing episodes with the incomplete color. Unaired episodes turn grey.</div>
                 </div>
 
+                <div class="inputContainer">
+                    <label class="inputLabel" for="sbGraceDays">Grace period (days)</label>
+                    <input id="sbGraceDays" type="number" is="emby-input" min="0" max="30" step="1" />
+                    <div class="fieldDescription">Days after the air date before an episode without a file counts as missing. Air dates have no time of day, so with 0 an episode airing tonight already counts as missing this morning.</div>
+                </div>
+
                 <div class="selectContainer">
                     <label class="selectLabel" for="sbPosition">Badge position</label>
                     <select is="emby-select" id="sbPosition" class="emby-select-withcolor emby-select">
@@ -85,6 +91,24 @@
                         <input id="sbSeriesSearch" type="text" is="emby-input" placeholder="Search by name" autocomplete="off" />
                     </div>
                     <div id="sbSeriesResults"></div>
+                </div>
+
+                <div class="verticalSection">
+                    <h3 class="sectionTitle">Sonarr (optional)</h3>
+                    <div class="fieldDescription">Adds a <i>Search in Sonarr</i> button to the Incomplete Series page. Series are matched by their TheTVDB id, episodes by season and episode number.</div>
+                    <div class="inputContainer">
+                        <label class="inputLabel" for="sbSonarrUrl">Sonarr URL</label>
+                        <input id="sbSonarrUrl" type="url" is="emby-input" placeholder="http://localhost:8989" autocomplete="off" />
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel" for="sbSonarrApiKey">API key</label>
+                        <input id="sbSonarrApiKey" type="password" is="emby-input" autocomplete="off" />
+                        <div class="fieldDescription">Sonarr: Settings &rarr; General &rarr; API Key. Stays on the server; only admins can see it.</div>
+                    </div>
+                    <div style="display:flex;gap:1em;align-items:center;flex-wrap:wrap;margin-bottom:1.5em;">
+                        <button id="sbSonarrTest" is="emby-button" type="button" class="raised button-alt emby-button">Test connection</button>
+                        <span id="sbSonarrStatus" class="fieldDescription"></span>
+                    </div>
                 </div>
 
                 <button is="emby-button" type="submit" class="raised button-submit block emby-button">
@@ -177,6 +201,31 @@
                 searchTimer = setTimeout(searchSeries, 250);
             });
 
+            function readGraceDays() {
+                const n = parseInt($('#sbGraceDays').value, 10);
+                return isNaN(n) ? 2 : Math.min(Math.max(n, 0), 30);
+            }
+
+            $('#sbSonarrTest').addEventListener('click', function () {
+                const status = $('#sbSonarrStatus');
+                status.textContent = 'Testing…';
+                status.style.color = '';
+                ApiClient.ajax({
+                    type: 'POST',
+                    url: ApiClient.getUrl('SeasonBadge/Sonarr/Test'),
+                    data: JSON.stringify({ url: $('#sbSonarrUrl').value, apiKey: $('#sbSonarrApiKey').value }),
+                    contentType: 'application/json',
+                    dataType: 'json'
+                }).then(function (res) {
+                    status.textContent = res.message;
+                    status.style.color = res.ok ? '#43a047' : '#e53935';
+                }).catch(function (e) {
+                    console.error('[season-badge]', e);
+                    status.textContent = 'Test failed. Check the server log.';
+                    status.style.color = '#e53935';
+                });
+            });
+
             function renderLibraries(folders, excluded) {
                 const box = $('#sbLibraries');
                 box.innerHTML = '';
@@ -218,6 +267,9 @@
                     $('#sbPosition').value = config.Position || 'top-left';
                     $('#sbCompleteColor').value = config.CompleteColor || '#2e7d32';
                     $('#sbIncompleteColor').value = config.IncompleteColor || '#c62828';
+                    $('#sbGraceDays').value = typeof config.GraceDays === 'number' ? config.GraceDays : 2;
+                    $('#sbSonarrUrl').value = config.SonarrUrl || '';
+                    $('#sbSonarrApiKey').value = config.SonarrApiKey || '';
                     renderLibraries(results[1] || [], config.ExcludedLibraryIds || []);
                     const ids = config.ExcludedSeriesIds || [];
                     excludedSeries = ids.map(function (id) {
@@ -261,6 +313,9 @@
                     config.Position = $('#sbPosition').value;
                     config.CompleteColor = $('#sbCompleteColor').value;
                     config.IncompleteColor = $('#sbIncompleteColor').value;
+                    config.GraceDays = readGraceDays();
+                    config.SonarrUrl = $('#sbSonarrUrl').value.trim();
+                    config.SonarrApiKey = $('#sbSonarrApiKey').value.trim();
                     config.ExcludedLibraryIds = Array.prototype.slice.call(page.querySelectorAll('.sbLibrary'))
                         .filter(function (i) { return !i.checked; })
                         .map(function (i) { return i.dataset.id; });

@@ -1,7 +1,5 @@
 # Jellyfin Season Badge
 
-[![CI](https://github.com/M0l0k0plv5/jellyfin-season-badge/actions/workflows/ci.yml/badge.svg)](https://github.com/M0l0k0plv5/jellyfin-season-badge/actions/workflows/ci.yml)
-
 ![Season Badge](icon.png)
 
 Shows at a glance whether a season or series is complete in your Jellyfin library.
@@ -9,9 +7,9 @@ Shows at a glance whether a season or series is complete in your Jellyfin librar
 - **✓ 13** (green): all aired episodes are present
 - **11/13** (red): episodes are missing — hover for the exact count
 
-Badges appear on season posters and on series posters in the library. Series badges count all seasons except Specials (configurable). Unaired episodes are ignored, so an ongoing season isn't flagged as incomplete. Inside a season, missing episodes are highlighted in the episode list. Badges move out of the way of overlays from other plugins, such as the quality tags of Jellyfin Enhanced.
+Badges appear on season posters and on series posters in the library. Series badges count all seasons except Specials (configurable). Unaired episodes are ignored, so an ongoing season isn't flagged as incomplete, and freshly aired ones get a grace period of two days. Files with several episodes (`S01E01-E02`) count as every episode they contain. Inside a season, missing episodes are highlighted in the episode list. Badges move out of the way of overlays from other plugins, such as the quality tags of Jellyfin Enhanced.
 
-<!-- ![Season badges](screenshot.png) -->
+![Season and series posters with completeness badges](docs/badges.png)
 
 ## Requirements
 
@@ -38,16 +36,26 @@ Dashboard → Plugins → Season Badge:
 - badges on season posters, series posters, or both
 - count specials in series badges
 - only show badges when episodes are missing
+- grace period: days after the air date before an episode counts as missing (default 2)
 - highlight missing episodes in episode lists
 - badge position and colors
 - enable or disable per TV library
 - exclude individual series (e.g. shows you only want one season of)
+- Sonarr URL and API key (optional, see below)
 
-Reload the web client after saving.
+Saved changes reach open web clients within about 30 seconds, no reload needed.
 
 ### Incomplete series overview
 
-Dashboard → **Incomplete Series** (sidebar, under Plugins) lists every series with missing aired episodes and the affected seasons. Expand a series to see each missing episode (`S02E05 - Title (air date)`), copy the list, or export everything as CSV. Sort by most missing, least complete or name, filter by title, and click **Ignore** to exclude a series.
+Dashboard → **Incomplete Series** (sidebar, under Plugins) lists every series with missing aired episodes and the affected seasons. Expand a series to see each missing episode (`S02E05 - Title (air date)`), copy the list, or export everything as CSV. Sort by most missing, least complete or name, filter by title or by continuing/ended series, and click **Ignore** to exclude a series.
+
+![Incomplete Series page](docs/incomplete.png)
+
+### Sonarr
+
+Enter your Sonarr URL (e.g. `http://localhost:8989`, include a URL base like `/sonarr` if you use one) and API key (Sonarr: Settings → General) in the plugin settings and click **Test connection**. The Incomplete Series page then shows **Search in Sonarr** next to each series: Jellyfin asks Sonarr to search for exactly the missing aired episodes. The API key stays on the server and only admins can use the button.
+
+Series are matched by their TheTVDB id, episodes by season and episode number. Series that aren't in Sonarr, or that Sonarr numbers differently (e.g. absolute numbering for anime), are reported instead of searched.
 
 ## Installation (script only)
 
@@ -62,7 +70,7 @@ With the plugin, the web client sends the ids of all visible season and series p
 
 Counts are cached on the server and refreshed automatically when episodes, seasons or series change. In script-only mode the browser fetches each series' episodes itself.
 
-Nothing in your library is changed; the plugin only reads data.
+Nothing in your library is changed; the plugin only reads data. The only thing it sends anywhere is the optional Sonarr search you start yourself.
 
 ## Troubleshooting
 
@@ -74,17 +82,19 @@ Nothing in your library is changed; the plugin only reads data.
 
 - Web client only. Native TV apps won't show badges.
 - Episodes without an air date are treated as unaired.
+- Air dates have no time of day. With the grace period set to 0, an episode airing tonight counts as missing from midnight UTC.
 - The missing-episode highlight needs a browser with CSS `:has()` and `color-mix()` support (all current browsers).
 
 ## Development
 
 ```sh
-npm install && npm test        # web client tests (Node 22+)
+npm install && npm test                            # web client tests (Node 22+)
+dotnet test tests/Jellyfin.Plugin.SeasonBadge.Tests # counting and Sonarr client tests
 dotnet build src/Jellyfin.Plugin.SeasonBadge
-./release.sh 1.2.3             # build and publish a GitHub release (needs the .NET 10 SDK and gh)
+./release.sh 1.2.3                                 # run all checks, build and publish a GitHub release (needs the .NET 10 SDK and gh)
 ```
 
-CI builds the plugin against Jellyfin 12.0 and the latest 12.x release on every push and once a week, and runs the tests.
+`release.sh` runs both test suites and builds against Jellyfin 12.0 and the latest 12.x before it tags anything.
 
 ## License
 

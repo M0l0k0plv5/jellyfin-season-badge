@@ -19,6 +19,7 @@ VERSION="$V.0"
 ZIP="season-badge_$VERSION.zip"
 REPO="M0l0k0plv5/jellyfin-season-badge"
 export PATH="/usr/local/share/dotnet:$HOME/.dotnet:$PATH"
+cd "$(dirname "$0")"
 
 cleanup() {
     rm -rf out "$ZIP" manifest.json
@@ -26,6 +27,10 @@ cleanup() {
 trap cleanup EXIT
 
 cleanup
+# No CI: run every check locally before anything is tagged or uploaded
+npm test
+dotnet test tests/Jellyfin.Plugin.SeasonBadge.Tests
+dotnet build src/Jellyfin.Plugin.SeasonBadge -c Release -p:JellyfinVersion='12.*'
 dotnet publish src/Jellyfin.Plugin.SeasonBadge -c Release -o out -p:Version="$VERSION"
 (cd out && zip -q "../$ZIP" Jellyfin.Plugin.SeasonBadge.dll)
 python3 - "$VERSION" "$ZIP" "$REPO" "v$V" <<'PY'
@@ -38,7 +43,7 @@ with open("manifest.json", "w", encoding="utf-8") as f:
         "guid": "4298b1d5-858b-4417-98aa-bb6c6895b61c",
         "name": "Season Badge",
         "overview": "Completeness badges on season and series posters",
-        "description": "Shows on season and series posters whether all aired episodes are in your library, and highlights missing episodes. Requires the File Transformation plugin.",
+        "description": "Shows on season and series posters whether all aired episodes are in your library, highlights missing episodes and lists incomplete series (optionally searching them in Sonarr). Requires the File Transformation plugin.",
         "owner": repo.split("/")[0],
         "category": "General",
         "imageUrl": f"https://raw.githubusercontent.com/{repo}/main/icon.png",

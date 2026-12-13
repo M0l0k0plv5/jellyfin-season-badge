@@ -5,6 +5,7 @@ using Jellyfin.Plugin.SeasonBadge.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -37,8 +38,22 @@ public record IncompleteSeries(
     [property: JsonPropertyName("year")] int? Year,
     [property: JsonPropertyName("have")] int Have,
     [property: JsonPropertyName("total")] int Total,
+    [property: JsonPropertyName("status")] string? Status,
     [property: JsonPropertyName("seasons")] IReadOnlyList<IncompleteSeason> Seasons,
     [property: JsonPropertyName("missing")] IReadOnlyList<MissingEpisodeResult> Missing);
+
+public record SonarrSearchRequest(
+    [property: JsonPropertyName("seriesId")] string? SeriesId);
+
+public record SonarrTestRequest(
+    [property: JsonPropertyName("url")] string? Url,
+    [property: JsonPropertyName("apiKey")] string? ApiKey);
+
+public record SonarrResponse(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("message")] string Message,
+    [property: JsonPropertyName("queued")] int Queued = 0,
+    [property: JsonPropertyName("unmatched")] int Unmatched = 0);
 
 /// <summary>
 /// Returns badge counts for many seasons and series in one request.
@@ -49,16 +64,28 @@ public record IncompleteSeries(
 public class SeasonBadgeController : ControllerBase
 {
     private const int MaxIds = 200;
+    private static readonly TimeSpan SonarrTimeout = TimeSpan.FromSeconds(15);
 
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly StatsService _stats;
+    private readonly IHttpClientFactory _httpClientFactory;
 
-    public SeasonBadgeController(ILibraryManager libraryManager, IUserManager userManager, StatsService stats)
+    public SeasonBadgeController(ILibraryManager libraryManager, IUserManager userManager, StatsService stats, IHttpClientFactory httpClientFactory)
     {
         _libraryManager = libraryManager;
         _userManager = userManager;
         _stats = stats;
+        _httpClientFactory = httpClientFactory;
+    }
+
+    /// <summary>
+    /// Gets the current badge settings, so the web client picks up changes without a reload.
+    /// </summary>
+    [HttpGet("Config")]
+    public ActionResult<ClientConfig> GetConfig()
+    {
+        return ClientConfig.From(Plugin.Instance?.Configuration ?? new PluginConfiguration());
     }
 
     /// <summary>
@@ -76,6 +103,7 @@ public class SeasonBadgeController : ControllerBase
         PluginConfiguration cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         HashSet<Guid> excludedLibraries = ToGuids(cfg.ExcludedLibraryIds);
         HashSet<Guid> excludedSeries = ToGuids(cfg.ExcludedSeriesIds);
+        int graceDays = PluginConfiguration.SanitizeGraceDays(cfg.GraceDays);
         Dictionary<string, BadgeResult> result = new();
 
         IEnumerable<string> requested = (ids ?? string.Empty)
@@ -111,7 +139,7 @@ public class SeasonBadgeController : ControllerBase
                 continue;
             }
 
-            SeriesStats stats = _stats.GetSeriesStats(series, user);
+            SeriesStats stats = _stats.GetSeriesStats(series, user, graceDays);
             Counts? counts = item is Series
                 ? stats.ForSeries(cfg.IncludeSpecials)
                 : stats.Seasons.GetValueOrDefault(item.Id);
@@ -141,6 +169,7 @@ public class SeasonBadgeController : ControllerBase
         PluginConfiguration cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         HashSet<Guid> excludedLibraries = ToGuids(cfg.ExcludedLibraryIds);
         HashSet<Guid> excludedSeries = ToGuids(cfg.ExcludedSeriesIds);
+        int graceDays = PluginConfiguration.SanitizeGraceDays(cfg.GraceDays);
         List<IncompleteSeries> result = new();
 
         IReadOnlyList<BaseItem> allSeries = _libraryManager.GetItemList(new InternalItemsQuery(user)
@@ -164,7 +193,7 @@ public class SeasonBadgeController : ControllerBase
                 continue;
             }
 
-            SeriesStats stats = _stats.GetSeriesStats(series, user);
+            SeriesStats stats = _stats.GetSeriesStats(series, user, graceDays);
             Counts counts = stats.ForSeries(cfg.IncludeSpecials);
             if (counts.Total == 0 || counts.Have >= counts.Total)
             {
@@ -204,7 +233,7 @@ public class SeasonBadgeController : ControllerBase
                     e.PremiereDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)))
                 .ToList();
 
-            result.Add(new IncompleteSeries(series.Id.ToString("N"), series.Name, series.ProductionYear, counts.Have, counts.Total, seasons, missing));
+            result.Add(new IncompleteSeries(series.Id.ToString("N"), series.Name, series.ProductionYear, counts.Have, counts.Total, series.Status?.ToString(), seasons, missing));
         }
 
         result.Sort((a, b) =>
@@ -224,6 +253,101 @@ public class SeasonBadgeController : ControllerBase
     public ActionResult<HealthResult> GetHealth()
     {
         return new HealthResult(_stats.CountMissingEpisodes());
+    }
+
+    /// <summary>
+    /// Asks Sonarr to search for the missing aired episodes of a series.
+    /// </summary>
+    [HttpPost("Sonarr/Search")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<ActionResult<SonarrResponse>> SonarrSearch([FromBody] SonarrSearchRequest request, CancellationToken cancellationToken)
+    {
+        User? user = GetUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        if (!Guid.TryParse(request?.SeriesId, out Guid seriesId) || _libraryManager.GetItemById(seriesId) is not Series series)
+        {
+            return BadRequest();
+        }
+
+        PluginConfiguration cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        if (!SonarrClient.TryParseBaseUri(cfg.SonarrUrl, out Uri baseUri) || string.IsNullOrWhiteSpace(cfg.SonarrApiKey))
+        {
+            return new SonarrResponse(false, "Sonarr is not set up. Enter its URL and API key in the Season Badge settings.");
+        }
+
+        string? tvdb = series.GetProviderId(MediaBrowser.Model.Entities.MetadataProvider.Tvdb);
+        if (!int.TryParse(tvdb, out int tvdbId))
+        {
+            return new SonarrResponse(false, "This series has no TheTVDB id, so it can't be matched in Sonarr.");
+        }
+
+        SeriesStats stats = _stats.GetSeriesStats(series, user, PluginConfiguration.SanitizeGraceDays(cfg.GraceDays));
+        List<(int Season, int Episode)> missing = stats.Missing
+            .Where(e => e.Season is int && e.Episode is int && (cfg.IncludeSpecials || e.Season != 0))
+            .Select(e => (e.Season!.Value, e.Episode!.Value))
+            .ToList();
+        if (missing.Count == 0)
+        {
+            return new SonarrResponse(true, "No missing episodes.");
+        }
+
+        try
+        {
+            SonarrSearchResult result = await CreateSonarr(baseUri, cfg.SonarrApiKey).SearchAsync(tvdbId, missing, cancellationToken).ConfigureAwait(false);
+            string message = result.Queued == 0
+                ? "Sonarr already has files for these episodes."
+                : "Sonarr is searching for " + result.Queued + " episode" + (result.Queued == 1 ? string.Empty : "s") + ".";
+            if (result.Unmatched > 0)
+            {
+                message += " " + result.Unmatched + " episode" + (result.Unmatched == 1 ? " is" : "s are") + " numbered differently in Sonarr.";
+            }
+
+            return new SonarrResponse(true, message, result.Queued, result.Unmatched);
+        }
+        catch (SonarrException ex)
+        {
+            return new SonarrResponse(false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Checks a Sonarr URL and API key (the saved key is used when none is given).
+    /// </summary>
+    [HttpPost("Sonarr/Test")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<ActionResult<SonarrResponse>> SonarrTest([FromBody] SonarrTestRequest request, CancellationToken cancellationToken)
+    {
+        if (!SonarrClient.TryParseBaseUri(request?.Url, out Uri baseUri))
+        {
+            return new SonarrResponse(false, "Enter the Sonarr URL, e.g. http://localhost:8989.");
+        }
+
+        string? apiKey = string.IsNullOrWhiteSpace(request?.ApiKey) ? Plugin.Instance?.Configuration.SonarrApiKey : request.ApiKey.Trim();
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return new SonarrResponse(false, "Enter the API key (Sonarr: Settings > General).");
+        }
+
+        try
+        {
+            string version = await CreateSonarr(baseUri, apiKey).GetVersionAsync(cancellationToken).ConfigureAwait(false);
+            return new SonarrResponse(true, "Connected to Sonarr " + version + ".");
+        }
+        catch (SonarrException ex)
+        {
+            return new SonarrResponse(false, ex.Message);
+        }
+    }
+
+    private SonarrClient CreateSonarr(Uri baseUri, string apiKey)
+    {
+        HttpClient http = _httpClientFactory.CreateClient();
+        http.Timeout = SonarrTimeout;
+        return new SonarrClient(http, baseUri, apiKey.Trim());
     }
 
     private User? GetUser()

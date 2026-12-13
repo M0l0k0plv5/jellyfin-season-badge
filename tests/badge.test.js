@@ -236,3 +236,100 @@ test('cache is scoped per user in SPA sessions', async () => {
   await wait(500);
   assert.deepStrictEqual(badges(w), ['A=✓ 2']);
 });
+
+const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
+
+function episodesApi(items) {
+  return {
+    getCurrentUserId: () => 'user',
+    getUrl: (p) => p,
+    getJSON: async (url) => (url.endsWith('/Ancestors') ? [] : { Items: items }),
+    getItem: async () => ({ SeriesId: 'S1' })
+  };
+}
+
+test('script mode: recently aired episodes stay within the grace period', async () => {
+  const items = [
+    { SeasonId: 'A', ParentIndexNumber: 1, IndexNumber: 1, LocationType: 'FileSystem', PremiereDate: daysAgo(30) },
+    { SeasonId: 'A', ParentIndexNumber: 1, IndexNumber: 2, LocationType: 'Virtual', PremiereDate: daysAgo(1) },
+    { SeasonId: 'A', ParentIndexNumber: 1, IndexNumber: 3, LocationType: 'Virtual', PremiereDate: daysAgo(5) }
+  ];
+  let w = badgePage(card('Season', 'A'), null, episodesApi(items));
+  await wait();
+  assert.deepStrictEqual(badges(w), ['A=1/2'], 'default grace period of 2 days');
+  w = badgePage(card('Season', 'A'), { graceDays: 0 }, episodesApi(items));
+  await wait();
+  assert.deepStrictEqual(badges(w), ['A=1/3']);
+});
+
+test('script mode: multi-episode files count every episode they contain', async () => {
+  const items = [
+    { SeasonId: 'A', ParentIndexNumber: 1, IndexNumber: 1, IndexNumberEnd: 2, LocationType: 'FileSystem', PremiereDate: PAST },
+    { SeasonId: 'A', ParentIndexNumber: 1, IndexNumber: 2, LocationType: 'Virtual', PremiereDate: PAST },
+    { SeasonId: 'A', ParentIndexNumber: 1, IndexNumber: 3, LocationType: 'FileSystem', PremiereDate: PAST }
+  ];
+  const w = badgePage(card('Season', 'A'), null, episodesApi(items));
+  await wait();
+  assert.deepStrictEqual(badges(w), ['A=✓ 3']);
+});
+
+function liveApi(state, log = []) {
+  return {
+    getCurrentUserId: () => 'u',
+    getUrl: (p) => p,
+    getJSON: async (url) => {
+      log.push(url);
+      if (url === 'SeasonBadge/Config') {
+        if (state.configError) throw new Error('500');
+        return state.config;
+      }
+      return { B: { have: 1, total: 2 }, A: { have: 2, total: 2 } };
+    }
+  };
+}
+
+test('live config: server settings override the injected ones before the first badge', async () => {
+  const state = { config: { position: 'bottom-right', hideComplete: true } };
+  const log = [];
+  const w = badgePage(card('Season', 'A') + card('Season', 'B'),
+    { serverStats: true, liveConfig: true, position: 'top-left' }, liveApi(state, log));
+  await wait();
+  assert.deepStrictEqual(badges(w), ['B=1/2']);
+  const b = w.document.querySelector('.season-complete-badge');
+  assert.strictEqual(b.style.bottom, '0.4em');
+  assert.strictEqual(b.style.right, '0.4em');
+  assert.strictEqual(log[0], 'SeasonBadge/Config');
+});
+
+test('live config: changed settings redraw existing badges', async () => {
+  const state = { config: { incompleteColor: '#123456' } };
+  const w = badgePage(card('Season', 'B'), { serverStats: true, liveConfig: true }, liveApi(state));
+  await wait();
+  assert.strictEqual(w.document.querySelector('.season-complete-badge').style.background, 'rgb(18, 52, 86)');
+
+  state.config = { incompleteColor: '#abcdef', highlightMissing: false };
+  // Pretend the config TTL ran out
+  const realNow = Date.now;
+  w.Date.now = () => realNow() + 60000;
+  w.document.body.insertAdjacentHTML('beforeend', '<span></span>');
+  await wait(600);
+  const badge = w.document.querySelector('.season-complete-badge');
+  assert.strictEqual(badge.style.background, 'rgb(171, 205, 239)');
+  assert.strictEqual(w.document.querySelectorAll('.season-complete-badge').length, 1);
+  assert.doesNotMatch(w.document.head.innerHTML, /missingIndicator/);
+});
+
+test('live config: unreachable endpoint keeps the injected settings', async () => {
+  const w = badgePage(card('Season', 'B'),
+    { serverStats: true, liveConfig: true, position: 'bottom-left' }, liveApi({ configError: true }));
+  await wait();
+  assert.strictEqual(w.document.querySelector('.season-complete-badge').style.bottom, '0.4em');
+});
+
+test('live config: invalid values from the server are sanitized', async () => {
+  const state = { config: { incompleteColor: 'red;}body{display:none', graceDays: 'abc', excludedSeriesIds: 'x' } };
+  const w = badgePage(card('Season', 'B'), { serverStats: true, liveConfig: true, highlightMissing: true }, liveApi(state));
+  await wait();
+  assert.doesNotMatch(w.document.head.innerHTML, /display:none/);
+  assert.strictEqual(w.document.querySelector('.season-complete-badge').style.background, 'rgb(198, 40, 40)');
+});

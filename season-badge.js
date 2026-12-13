@@ -17,6 +17,10 @@
     return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback;
   };
 
+  const DEFAULT_GRACE_DAYS = 2;
+  const MAX_GRACE_DAYS = 30;
+  const DAY = 86400000;
+
   const cfg = Object.assign({
     showOnSeasons: true,
     showOnSeries: true,
@@ -26,36 +30,72 @@
     position: 'top-left',
     completeColor: DEFAULT_COMPLETE_COLOR,
     incompleteColor: DEFAULT_INCOMPLETE_COLOR,
+    graceDays: DEFAULT_GRACE_DAYS,
     excludedLibraryIds: [],
     excludedSeriesIds: [],
-    serverStats: false
+    serverStats: false,
+    liveConfig: false
   }, window.SeasonBadgeConfig || {});
-  cfg.completeColor = safeColor(cfg.completeColor, DEFAULT_COMPLETE_COLOR);
-  cfg.incompleteColor = safeColor(cfg.incompleteColor, DEFAULT_INCOMPLETE_COLOR);
 
   const norm = function (id) { return String(id || '').replace(/-/g, '').toLowerCase(); };
-  const excludedLibraries = new Set((cfg.excludedLibraryIds || []).map(norm));
-  const excludedSeries = new Set((cfg.excludedSeriesIds || []).map(norm));
+  let excludedLibraries = new Set();
+  let excludedSeries = new Set();
 
   const FLAG = 'data-cbadge';
   const TTL = 60000;
+  const CONFIG_TTL = 30000;
   const BATCH = 40;
   const MAX_STATS_CACHE = 500;
   const MAX_SERIES_CACHE = 200;
   const inFlight = new WeakSet();
+  // Bumped when the settings change, so scans started before the change drop their results.
+  let generation = 0;
+
+  // Settings that change what a badge looks like or what it counts
+  const VISUAL_KEYS = ['showOnSeasons', 'showOnSeries', 'includeSpecials', 'hideComplete', 'highlightMissing',
+    'position', 'completeColor', 'incompleteColor', 'graceDays', 'excludedLibraryIds', 'excludedSeriesIds'];
+
+  function snapshot() {
+    return JSON.stringify(VISUAL_KEYS.map(function (k) { return cfg[k]; }));
+  }
 
   // ---- Missing episode highlight (pure CSS) ----
-  if (cfg.highlightMissing) {
-    const style = document.createElement('style');
-    style.textContent =
+  let highlightStyle = null;
+
+  function applyHighlight() {
+    if (!cfg.highlightMissing) {
+      if (highlightStyle) highlightStyle.remove();
+      highlightStyle = null;
+      return;
+    }
+    if (!highlightStyle) {
+      highlightStyle = document.createElement('style');
+      highlightStyle.className = 'season-badge-style';
+      document.head.appendChild(highlightStyle);
+    }
+    highlightStyle.textContent =
       ':root{--sb-missing:' + cfg.incompleteColor + '}' +
       '.listItem:has(.missingIndicator){box-shadow:inset 4px 0 0 var(--sb-missing);' +
       'background:color-mix(in srgb,var(--sb-missing) 12%,transparent)}' +
       '.card:has(.missingIndicator) .cardImageContainer{outline:3px solid var(--sb-missing);outline-offset:-3px}' +
       '.missingIndicator{background:var(--sb-missing)!important}' +
       '.unairedIndicator{background:#616161!important}';
-    document.head.appendChild(style);
   }
+
+  // Validates settings (they end up in CSS) and applies them.
+  function applyConfig() {
+    cfg.completeColor = safeColor(cfg.completeColor, DEFAULT_COMPLETE_COLOR);
+    cfg.incompleteColor = safeColor(cfg.incompleteColor, DEFAULT_INCOMPLETE_COLOR);
+    const grace = Math.floor(Number(cfg.graceDays));
+    cfg.graceDays = isFinite(grace) ? Math.min(Math.max(grace, 0), MAX_GRACE_DAYS) : DEFAULT_GRACE_DAYS;
+    if (!Array.isArray(cfg.excludedLibraryIds)) cfg.excludedLibraryIds = [];
+    if (!Array.isArray(cfg.excludedSeriesIds)) cfg.excludedSeriesIds = [];
+    excludedLibraries = new Set(cfg.excludedLibraryIds.map(norm));
+    excludedSeries = new Set(cfg.excludedSeriesIds.map(norm));
+    applyHighlight();
+  }
+
+  applyConfig();
 
   // ---- Badge rendering ----
   const POSITIONS = {
@@ -201,20 +241,52 @@
       EnableUserData: false
     });
     const res = await c.getJSON(url);
-    const now = Date.now();
+    return countEpisodes(res.Items || [], Date.now());
+  }
+
+  // Mirrors EpisodeCounter.cs: placeholders count once they are past the grace period,
+  // a file like S01E01-E02 counts as two episodes.
+  const MAX_EPISODES_PER_FILE = 50;
+
+  function span(ep) {
+    const first = ep.IndexNumber;
+    const last = ep.IndexNumberEnd;
+    return typeof first === 'number' && typeof last === 'number' && last > first
+      ? Math.min(last - first + 1, MAX_EPISODES_PER_FILE)
+      : 1;
+  }
+
+  function episodeKey(ep, n) {
+    return (typeof ep.ParentIndexNumber === 'number' ? ep.ParentIndexNumber : 'id:' + ep.SeasonId) + ':' + n;
+  }
+
+  function countEpisodes(items, now) {
+    const airedBefore = now - cfg.graceDays * DAY;
+    const covered = new Set();
+    items.forEach(function (ep) {
+      if (ep.LocationType === 'Virtual' || typeof ep.IndexNumber !== 'number') return;
+      for (let n = ep.IndexNumber, k = span(ep); k > 0; n++, k--) covered.add(episodeKey(ep, n));
+    });
+
     const seasons = new Map();
     const all = { have: 0, total: 0 };
-    (res.Items || []).forEach(function (ep) {
+    items.forEach(function (ep) {
       const virtual = ep.LocationType === 'Virtual';
-      const aired = ep.PremiereDate && Date.parse(ep.PremiereDate) <= now;
-      if (virtual && !aired) return;
+      let weight = 1;
+      if (virtual) {
+        const aired = ep.PremiereDate && Date.parse(ep.PremiereDate) <= airedBefore;
+        if (!aired) return;
+        if (typeof ep.IndexNumber === 'number' && covered.has(episodeKey(ep, ep.IndexNumber))) return;
+      } else {
+        weight = span(ep);
+      }
       const s = seasons.get(ep.SeasonId) || { have: 0, total: 0 };
-      s.total++;
-      if (!virtual) s.have++;
+      s.total += weight;
+      if (!virtual) s.have += weight;
       seasons.set(ep.SeasonId, s);
       if (cfg.includeSpecials || ep.ParentIndexNumber !== 0) {
-        all.total++;
-        if (!virtual) all.have++;
+        all.total += weight;
+        if (!virtual) all.have += weight;
       }
     });
     return { seasons: seasons, all: all };
@@ -249,11 +321,42 @@
     return s && s.seasons.get(id);
   }
 
+  // ---- Live settings: saved changes apply without reloading the web client ----
+  let configAt = 0;
+
+  function resetBadges() {
+    generation++;
+    statsCache.clear();
+    seriesCache.clear();
+    document.querySelectorAll('.season-complete-badge').forEach(function (b) { b.remove(); });
+    document.querySelectorAll('[' + FLAG + ']').forEach(function (card) { card.removeAttribute(FLAG); });
+  }
+
+  async function refreshConfig(c) {
+    if (!cfg.liveConfig || Date.now() - configAt < CONFIG_TTL) return;
+    configAt = Date.now();
+    let fresh;
+    try {
+      fresh = await c.getJSON(c.getUrl('SeasonBadge/Config'));
+    } catch (e) {
+      return; // keep the settings we have
+    }
+    if (!fresh || typeof fresh !== 'object') return;
+    const before = snapshot();
+    VISUAL_KEYS.forEach(function (k) {
+      if (k in fresh) cfg[k] = fresh[k];
+    });
+    applyConfig();
+    if (snapshot() !== before) resetBadges();
+  }
+
   // ---- Scan ----
   async function scan() {
     const c = window.ApiClient;
     const userId = c && c.getCurrentUserId && c.getCurrentUserId();
     if (!userId) return;
+    await refreshConfig(c);
+    const gen = generation;
     dodgeAll();
     const selectors = [];
     if (cfg.showOnSeasons) selectors.push('.card[data-type="Season"][data-id]:not([' + FLAG + '])');
@@ -270,6 +373,7 @@
           const ids = cards.map(function (card) { return card.getAttribute('data-id'); })
             .filter(function (id, i, arr) { return arr.indexOf(id) === i && !cached(userId, id); });
           if (ids.length) await fetchServer(c, userId, ids);
+          if (gen !== generation) return;
           cards.forEach(function (card) {
             const e = cached(userId, card.getAttribute('data-id'));
             if (e) {
@@ -288,6 +392,7 @@
       for (const card of cards) {
         try {
           const stats = await clientStats(c, userId, card);
+          if (gen !== generation) return;
           card.setAttribute(FLAG, '1');
           addBadge(card, stats);
         } catch (e) {

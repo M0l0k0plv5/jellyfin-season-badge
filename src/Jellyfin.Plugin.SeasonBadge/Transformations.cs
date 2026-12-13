@@ -18,8 +18,6 @@ public static class Transformations
 {
     private const string Marker = "<!-- season-badge -->";
 
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-
     private static readonly Lazy<string> Script = new(() =>
     {
         using Stream stream = typeof(Plugin).Assembly.GetManifestResourceStream("SeasonBadge.js")
@@ -43,22 +41,7 @@ public static class Transformations
         }
 
         PluginConfiguration cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        string json = JsonSerializer.Serialize(
-            new
-            {
-                cfg.ShowOnSeasons,
-                cfg.ShowOnSeries,
-                cfg.IncludeSpecials,
-                cfg.HideComplete,
-                HighlightMissing = cfg.HighlightMissingEpisodes,
-                Position = PluginConfiguration.SanitizePosition(cfg.Position),
-                CompleteColor = PluginConfiguration.SanitizeColor(cfg.CompleteColor, PluginConfiguration.DefaultCompleteColor),
-                IncompleteColor = PluginConfiguration.SanitizeColor(cfg.IncompleteColor, PluginConfiguration.DefaultIncompleteColor),
-                ExcludedLibraryIds = cfg.ExcludedLibraryIds ?? Array.Empty<string>(),
-                ExcludedSeriesIds = cfg.ExcludedSeriesIds ?? Array.Empty<string>(),
-                ServerStats = true
-            },
-            JsonOptions);
+        string json = JsonSerializer.Serialize(ClientConfig.From(cfg));
 
         string safeScript = Script.Value.Replace("</script", "<\\/script", StringComparison.OrdinalIgnoreCase);
         string injection = Marker

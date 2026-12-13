@@ -6,23 +6,27 @@ const PAGE = 'src/Jellyfin.Plugin.SeasonBadge/Configuration/incompletePage.html'
 
 const data = [
   {
-    id: 'a1', name: 'Pastewka', year: 2005, have: 90, total: 101,
+    id: 'a1', name: 'Pale Meadow', year: 2005, have: 90, total: 101, status: 'Continuing',
     seasons: [{ id: 's3', name: 'Season 3', index: 3, have: 5, total: 10 }],
     missing: [
-      { id: 'e1', season: 3, episode: 6, name: 'Die Hochzeit', airDate: '2007-02-01' },
+      { id: 'e1', season: 3, episode: 6, name: 'The Wedding', airDate: '2007-02-01' },
       { id: 'e2', season: 3, episode: 7, name: 'Quote "Test", ok', airDate: null }
     ]
   },
   {
-    id: 'b2', name: 'Die Sopranos', year: 1999, have: 80, total: 86,
-    seasons: [{ id: 's2', name: 'Staffel 2', index: 2, have: 7, total: 13 }],
-    missing: [{ id: 'e3', season: 2, episode: 4, name: 'Commendatori', airDate: '2000-02-06' }]
+    id: 'b2', name: 'Night Harbor', year: 1999, have: 80, total: 86, status: 'Ended',
+    seasons: [{ id: 's2', name: 'Season 2', index: 2, have: 7, total: 13 }],
+    missing: [{ id: 'e3', season: 2, episode: 4, name: 'The Lighthouse', airDate: '2000-02-06' }]
   }
 ];
 
-function api(state) {
+function api(state, ajaxLog = []) {
   return {
     getUrl: (p) => p,
+    ajax: async (opts) => {
+      ajaxLog.push(opts);
+      return { ok: true, message: 'Sonarr is searching for 2 episodes.', queued: 2, unmatched: 0 };
+    },
     getJSON: async (url) => (url.endsWith('Incomplete') ? JSON.parse(JSON.stringify(data)) : { missingEpisodes: 17 }),
     getPluginConfiguration: async () => state.config,
     updatePluginConfiguration: async (id, c) => { state.config = c; return {}; }
@@ -35,7 +39,7 @@ test('lists series, sorted by most missing, with summary', async () => {
   const state = { config: { ExcludedSeriesIds: [] } };
   const { d } = pluginPage(PAGE, api(state));
   await wait(200);
-  assert.deepStrictEqual(rowTitles(d), ['Pastewka (2005)', 'Die Sopranos (1999)']);
+  assert.deepStrictEqual(rowTitles(d), ['Pale Meadow (2005)', 'Night Harbor (1999)']);
   assert.match(d.querySelector('#sbSummary').textContent, /^2 series with missing episodes, 17 episodes missing/);
 });
 
@@ -45,10 +49,10 @@ test('sorting and filtering', async () => {
   await wait(200);
   d.querySelector('#sbSort').value = 'name';
   d.querySelector('#sbSort').dispatchEvent(new w.Event('change'));
-  assert.deepStrictEqual(rowTitles(d), ['Die Sopranos (1999)', 'Pastewka (2005)']);
-  d.querySelector('#sbFilter').value = 'sopr';
+  assert.deepStrictEqual(rowTitles(d), ['Night Harbor (1999)', 'Pale Meadow (2005)']);
+  d.querySelector('#sbFilter').value = 'harb';
   d.querySelector('#sbFilter').dispatchEvent(new w.Event('input'));
-  assert.deepStrictEqual(rowTitles(d), ['Die Sopranos (1999)']);
+  assert.deepStrictEqual(rowTitles(d), ['Night Harbor (1999)']);
 });
 
 test('missing episodes expand with SxxEyy labels', async () => {
@@ -60,7 +64,7 @@ test('missing episodes expand with SxxEyy labels', async () => {
   toggle.click();
   assert.match(toggle.textContent, /^Hide 2 missing episodes$/);
   const lines = [...row.querySelectorAll('a[href^="#/details?id=e"]')].map((a) => a.textContent);
-  assert.deepStrictEqual(lines, ['S03E06 - Die Hochzeit (2007-02-01)', 'S03E07 - Quote "Test", ok']);
+  assert.deepStrictEqual(lines, ['S03E06 - The Wedding (2007-02-01)', 'S03E07 - Quote "Test", ok']);
 });
 
 test('CSV export escapes quotes and commas', async () => {
@@ -77,8 +81,8 @@ test('CSV export escapes quotes and commas', async () => {
   d.querySelector('#sbExport').click();
   await wait(50);
   assert.strictEqual(csv.split('\r\n')[0], 'Series,Year,Season,Episode,Title,Air date');
-  assert.ok(csv.includes('Pastewka,2005,3,7,"Quote ""Test"", ok",'));
-  assert.ok(csv.includes('Die Sopranos,1999,2,4,Commendatori,2000-02-06'));
+  assert.ok(csv.includes('Pale Meadow,2005,3,7,"Quote ""Test"", ok",'));
+  assert.ok(csv.includes('Night Harbor,1999,2,4,The Lighthouse,2000-02-06'));
 });
 
 test('ignore adds the series to the exclusion list', async () => {
@@ -88,7 +92,7 @@ test('ignore adds the series to the exclusion list', async () => {
   [...d.querySelectorAll('#sbList button')].find((b) => b.textContent === 'Ignore').click();
   await wait(50);
   assert.deepStrictEqual(Array.from(state.config.ExcludedSeriesIds), ['x', 'a1']);
-  assert.deepStrictEqual(rowTitles(d), ['Die Sopranos (1999)']);
+  assert.deepStrictEqual(rowTitles(d), ['Night Harbor (1999)']);
 });
 
 test('CSV export neutralizes formula injection and quotes CR characters', async () => {
@@ -148,4 +152,37 @@ test('ignore deduplicates GUIDs regardless of casing or dashes', async () => {
   [...d.querySelectorAll('#sbList button')].find((b) => b.textContent === 'Ignore').click();
   await wait(50);
   assert.deepStrictEqual(Array.from(state.config.ExcludedSeriesIds), ['A-1']);
+});
+
+test('status filter and tags', async () => {
+  const { w, d } = pluginPage(PAGE, api({ config: {} }));
+  await wait(200);
+  const tags = [...d.querySelectorAll('.sbStatusTag')].map((t) => t.textContent);
+  assert.deepStrictEqual(tags, ['Continuing', 'Ended']);
+  d.querySelector('#sbStatus').value = 'Ended';
+  d.querySelector('#sbStatus').dispatchEvent(new w.Event('change'));
+  assert.deepStrictEqual(rowTitles(d), ['Night Harbor (1999)']);
+});
+
+test('Sonarr button only appears when Sonarr is set up', async () => {
+  let page = pluginPage(PAGE, api({ config: { SonarrUrl: 'http://nas:8989' } }));
+  await wait(200);
+  assert.strictEqual(page.d.querySelectorAll('.sbSonarr').length, 0);
+
+  const ajaxLog = [];
+  const alerts = [];
+  page = pluginPage(PAGE, api({ config: { SonarrUrl: 'http://nas:8989', SonarrApiKey: 'k' } }, ajaxLog));
+  page.w.Dashboard.alert = (m) => alerts.push(m);
+  await wait(200);
+  const buttons = page.d.querySelectorAll('.sbSonarr');
+  assert.strictEqual(buttons.length, 2);
+  buttons[0].click();
+  await wait(50);
+  assert.strictEqual(ajaxLog.length, 1);
+  assert.strictEqual(ajaxLog[0].type, 'POST');
+  assert.strictEqual(ajaxLog[0].url, 'SeasonBadge/Sonarr/Search');
+  assert.deepStrictEqual(JSON.parse(ajaxLog[0].data), { seriesId: 'a1' });
+  assert.deepStrictEqual(alerts, ['Sonarr is searching for 2 episodes.']);
+  assert.strictEqual(buttons[0].textContent, 'Sent to Sonarr');
+  assert.strictEqual(buttons[0].disabled, true);
 });

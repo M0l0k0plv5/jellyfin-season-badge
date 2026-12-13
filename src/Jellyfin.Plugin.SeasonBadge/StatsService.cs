@@ -9,53 +9,6 @@ using MediaBrowser.Controller.Library;
 namespace Jellyfin.Plugin.SeasonBadge;
 
 /// <summary>
-/// Episode counts for one season or series.
-/// </summary>
-public sealed class Counts
-{
-    public int Have { get; set; }
-
-    public int Total { get; set; }
-
-    public void Add(bool have)
-    {
-        Total++;
-        if (have)
-        {
-            Have++;
-        }
-    }
-}
-
-/// <summary>
-/// An aired episode that has no file.
-/// </summary>
-public sealed record MissingEpisode(Guid Id, int? Season, int? Episode, string Name, DateTime? PremiereDate);
-
-/// <summary>
-/// Counts for all seasons of a series.
-/// </summary>
-public sealed class SeriesStats
-{
-    public Dictionary<Guid, Counts> Seasons { get; } = new();
-
-    public HashSet<Guid> SpecialSeasonIds { get; } = new();
-
-    public Counts All { get; } = new();
-
-    public Counts Specials { get; } = new();
-
-    public List<MissingEpisode> Missing { get; } = new();
-
-    public Counts ForSeries(bool includeSpecials)
-    {
-        return includeSpecials
-            ? All
-            : new Counts { Have = All.Have - Specials.Have, Total = All.Total - Specials.Total };
-    }
-}
-
-/// <summary>
 /// Computes and caches episode counts. The cache is invalidated whenever episodes, seasons or series change.
 /// </summary>
 public sealed class StatsService : IDisposable
@@ -64,7 +17,7 @@ public sealed class StatsService : IDisposable
     private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(10);
 
     private readonly ILibraryManager _libraryManager;
-    private readonly ConcurrentDictionary<(Guid UserId, Guid SeriesId), (DateTime Created, SeriesStats Stats)> _cache = new();
+    private readonly ConcurrentDictionary<(Guid UserId, Guid SeriesId), CacheEntry> _cache = new();
 
     public StatsService(ILibraryManager libraryManager)
     {
@@ -74,11 +27,11 @@ public sealed class StatsService : IDisposable
         _libraryManager.ItemRemoved += OnLibraryChanged;
     }
 
-    public SeriesStats GetSeriesStats(Series series, User user)
+    public SeriesStats GetSeriesStats(Series series, User user, int graceDays)
     {
         DateTime now = DateTime.UtcNow;
         (Guid, Guid) key = (user.Id, series.Id);
-        if (_cache.TryGetValue(key, out var entry) && now - entry.Created < MaxAge)
+        if (_cache.TryGetValue(key, out CacheEntry? entry) && now - entry.Created < MaxAge && entry.GraceDays == graceDays)
         {
             return entry.Stats;
         }
@@ -88,8 +41,8 @@ public sealed class StatsService : IDisposable
             PruneCache(now);
         }
 
-        SeriesStats stats = Compute(series, user);
-        _cache[key] = (now, stats);
+        SeriesStats stats = EpisodeCounter.Compute(LoadEpisodes(series, user), now, graceDays);
+        _cache[key] = new CacheEntry(now, graceDays, stats);
         return stats;
     }
 
@@ -110,11 +63,8 @@ public sealed class StatsService : IDisposable
         _libraryManager.ItemRemoved -= OnLibraryChanged;
     }
 
-    private static SeriesStats Compute(Series series, User user)
+    private static IEnumerable<EpisodeInfo> LoadEpisodes(Series series, User user)
     {
-        DateTime now = DateTime.UtcNow;
-        SeriesStats stats = new();
-
         foreach (BaseItem item in series.GetEpisodes(user, new DtoOptions(false), true))
         {
             if (item is not Episode episode)
@@ -122,49 +72,23 @@ public sealed class StatsService : IDisposable
                 continue;
             }
 
-            bool missing = episode.IsMissingEpisode;
             DateTime? premiereUtc = episode.PremiereDate switch
             {
                 DateTime dt when dt.Kind == DateTimeKind.Local => dt.ToUniversalTime(),
                 DateTime dt => dt,
                 _ => null
             };
-            bool aired = premiereUtc.HasValue && premiereUtc.Value <= now;
-            if (missing && !aired)
-            {
-                // Unaired or undated placeholder
-                continue;
-            }
 
-            Guid seasonId = episode.SeasonId != Guid.Empty ? episode.SeasonId : episode.FindSeasonId();
-            if (seasonId != Guid.Empty)
-            {
-                if (!stats.Seasons.TryGetValue(seasonId, out Counts? season))
-                {
-                    season = new Counts();
-                    stats.Seasons[seasonId] = season;
-                }
-
-                season.Add(!missing);
-                if (episode.ParentIndexNumber == 0)
-                {
-                    stats.SpecialSeasonIds.Add(seasonId);
-                }
-            }
-
-            stats.All.Add(!missing);
-            if (episode.ParentIndexNumber == 0)
-            {
-                stats.Specials.Add(!missing);
-            }
-
-            if (missing)
-            {
-                stats.Missing.Add(new MissingEpisode(episode.Id, episode.ParentIndexNumber, episode.IndexNumber, episode.Name, premiereUtc));
-            }
+            yield return new EpisodeInfo(
+                episode.Id,
+                episode.SeasonId != Guid.Empty ? episode.SeasonId : episode.FindSeasonId(),
+                episode.ParentIndexNumber,
+                episode.IndexNumber,
+                episode.IndexNumberEnd,
+                episode.IsMissingEpisode,
+                premiereUtc,
+                episode.Name);
         }
-
-        return stats;
     }
 
     private void PruneCache(DateTime now)
@@ -185,6 +109,11 @@ public sealed class StatsService : IDisposable
 
     private void OnLibraryChanged(object? sender, ItemChangeEventArgs e)
     {
+        if (e.Item is not (Episode or Season or Series))
+        {
+            return;
+        }
+
         Guid seriesId = e.Item switch
         {
             Series series => series.Id,
@@ -192,11 +121,6 @@ public sealed class StatsService : IDisposable
             Episode episode => episode.SeriesId != Guid.Empty ? episode.SeriesId : episode.FindSeriesId(),
             _ => Guid.Empty
         };
-
-        if (e.Item is not (Episode or Season or Series))
-        {
-            return;
-        }
 
         if (seriesId == Guid.Empty)
         {
@@ -212,4 +136,6 @@ public sealed class StatsService : IDisposable
             }
         }
     }
+
+    private sealed record CacheEntry(DateTime Created, int GraceDays, SeriesStats Stats);
 }
