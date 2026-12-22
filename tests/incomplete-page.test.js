@@ -27,7 +27,7 @@ function api(state, ajaxLog = []) {
       ajaxLog.push(opts);
       return { ok: true, message: 'Sonarr is searching for 2 episodes.', queued: 2, unmatched: 0 };
     },
-    getJSON: async (url) => (url.endsWith('Incomplete') ? JSON.parse(JSON.stringify(data)) : { missingEpisodes: 17 }),
+    getJSON: async (url) => (url.endsWith('Incomplete') ? JSON.parse(JSON.stringify(data)) : { libraries: state.libraries || [] }),
     getPluginConfiguration: async () => state.config,
     updatePluginConfiguration: async (id, c) => { state.config = c; return {}; }
   };
@@ -106,7 +106,7 @@ test('CSV export neutralizes formula injection and quotes CR characters', async 
   }];
   const customApi = {
     getUrl: (p) => p,
-    getJSON: async (url) => (url.endsWith('Incomplete') ? tricky : { missingEpisodes: 2 }),
+    getJSON: async (url) => (url.endsWith('Incomplete') ? tricky : { libraries: [] }),
     getPluginConfiguration: async () => ({ IncompleteColor: 'not-a-color;bad:1' }),
     updatePluginConfiguration: async () => ({})
   };
@@ -185,4 +185,17 @@ test('Sonarr button only appears when Sonarr is set up', async () => {
   assert.deepStrictEqual(alerts, ['Sonarr is searching for 2 episodes.']);
   assert.strictEqual(buttons[0].textContent, 'Sent to Sonarr');
   assert.strictEqual(buttons[0].disabled, true);
+});
+
+test('says which libraries could not be checked', async () => {
+  const libraries = [
+    { id: 'l1', name: 'Shows', placeholders: 17, tmdbEnabled: false },
+    { id: 'l2', name: 'Anime', placeholders: 0, tmdbEnabled: false },
+    { id: 'l3', name: 'Without badges', placeholders: 0, tmdbEnabled: false }
+  ];
+  const { d } = pluginPage(PAGE, api({ config: { ExcludedLibraryIds: ['l3'] }, libraries }));
+  await wait(200);
+  const text = d.querySelector('#sbSummary').textContent;
+  assert.match(text, /Not checked: Anime\./);
+  assert.doesNotMatch(text, /Without badges/);
 });

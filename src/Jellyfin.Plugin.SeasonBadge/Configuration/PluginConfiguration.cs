@@ -14,6 +14,12 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool ShowOnSeries { get; set; } = true;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the server draws the badges into the posters, for every app,
+    /// instead of the script in the web client.
+    /// </summary>
+    public bool BadgesInPosters { get; set; }
+
     public bool IncludeSpecials { get; set; }
 
     public bool HideComplete { get; set; }

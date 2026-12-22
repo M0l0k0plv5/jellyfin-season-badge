@@ -27,10 +27,10 @@ public sealed class StatsService : IDisposable
         _libraryManager.ItemRemoved += OnLibraryChanged;
     }
 
-    public SeriesStats GetSeriesStats(Series series, User user, int graceDays)
+    public SeriesStats GetSeriesStats(Series series, User? user, int graceDays)
     {
         DateTime now = DateTime.UtcNow;
-        (Guid, Guid) key = (user.Id, series.Id);
+        (Guid, Guid) key = (user?.Id ?? Guid.Empty, series.Id);
         if (_cache.TryGetValue(key, out CacheEntry? entry) && now - entry.Created < MaxAge && entry.GraceDays == graceDays)
         {
             return entry.Stats;
@@ -46,16 +46,6 @@ public sealed class StatsService : IDisposable
         return stats;
     }
 
-    public int CountMissingEpisodes()
-    {
-        return _libraryManager.GetCount(new InternalItemsQuery
-        {
-            IncludeItemTypes = new[] { BaseItemKind.Episode },
-            IsVirtualItem = true,
-            Recursive = true
-        });
-    }
-
     public void Dispose()
     {
         _libraryManager.ItemAdded -= OnLibraryChanged;
@@ -63,9 +53,19 @@ public sealed class StatsService : IDisposable
         _libraryManager.ItemRemoved -= OnLibraryChanged;
     }
 
-    private static IEnumerable<EpisodeInfo> LoadEpisodes(Series series, User user)
+    private IEnumerable<EpisodeInfo> LoadEpisodes(Series series, User? user)
     {
-        foreach (BaseItem item in series.GetEpisodes(user, new DtoOptions(false), true))
+        // Without a user (posters are handed out without one): every episode of the series
+        IEnumerable<BaseItem> items = user is not null
+            ? series.GetEpisodes(user, new DtoOptions(false), true)
+            : _libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = new[] { BaseItemKind.Episode },
+                SeriesPresentationUniqueKey = series.GetPresentationUniqueKey(),
+                Recursive = true,
+                DtoOptions = new DtoOptions(false)
+            });
+        foreach (BaseItem item in items)
         {
             if (item is not Episode episode)
             {

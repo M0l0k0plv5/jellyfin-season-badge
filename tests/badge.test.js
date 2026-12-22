@@ -15,7 +15,7 @@ const episodes = [
   { SeasonId: 'SP', ParentIndexNumber: 0, LocationType: 'Virtual', PremiereDate: PAST }
 ];
 
-function scriptApi(log = []) {
+function scriptApi(log = [], placeholders = 1) {
   return {
     getCurrentUserId: () => 'user',
     getUrl: (p) => p,
@@ -23,6 +23,7 @@ function scriptApi(log = []) {
       log.push(url);
       if (url.startsWith('SeasonBadge')) throw new Error('404');
       if (url.endsWith('/Ancestors')) return [{ Id: 'lib-1' }];
+      if (url === 'Items') return { TotalRecordCount: placeholders };
       return { Items: episodes };
     },
     getItem: async () => ({ SeriesId: 'S1' })
@@ -192,7 +193,7 @@ test('transient non-404 server error does not permanently disable serverStats', 
         if (serverCalls === 1) throw new Error('502 Bad Gateway');
         return { B: { have: 1, total: 2 } };
       }
-      return { Items: episodes };
+      return { Items: episodes, TotalRecordCount: episodes.length };
     },
     getItem: async () => ({ SeriesId: 'S1' })
   };
@@ -243,7 +244,7 @@ function episodesApi(items) {
   return {
     getCurrentUserId: () => 'user',
     getUrl: (p) => p,
-    getJSON: async (url) => (url.endsWith('/Ancestors') ? [] : { Items: items }),
+    getJSON: async (url) => (url.endsWith('/Ancestors') ? [] : { Items: items, TotalRecordCount: items.length }),
     getItem: async () => ({ SeriesId: 'S1' })
   };
 }
@@ -332,4 +333,10 @@ test('live config: invalid values from the server are sanitized', async () => {
   await wait();
   assert.doesNotMatch(w.document.head.innerHTML, /display:none/);
   assert.strictEqual(w.document.querySelector('.season-complete-badge').style.background, 'rgb(198, 40, 40)');
+});
+
+test('script mode: no complete badge when the server has no placeholders at all', async () => {
+  const w = badgePage(cards, null, scriptApi([], 0));
+  await wait();
+  assert.deepStrictEqual(badges(w), ['S1=3/4', 'B=1/2']);
 });

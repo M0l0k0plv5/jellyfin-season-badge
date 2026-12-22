@@ -13,9 +13,15 @@
                     <p>Requires the <b>File Transformation</b> plugin. Saved changes reach open web clients within about 30 seconds, no reload needed.</p>
                 </div>
 
-                <div id="sbHealthWarning" class="verticalSection" style="display:none;padding:1em;border-radius:.5em;background:rgba(198,40,40,.15);border-left:4px solid #c62828;">
-                    <b>No missing-episode placeholders found.</b>
-                    <div class="fieldDescription">Every badge will show as complete until a metadata provider creates them (e.g. TheTVDB plugin: <i>Missing Episode Fetcher</i> in your TV library settings, then <i>Refresh metadata</i>). Users also need <i>Display missing episodes within seasons</i> enabled under Profile &rarr; Display.</div>
+                <div id="sbHealthWarning" class="verticalSection" style="display:none;padding:1em;margin-bottom:1.5em;border-radius:.5em;background:rgba(198,40,40,.15);border-left:4px solid #c62828;">
+                    <b>Jellyfin doesn't know which episodes are missing.</b>
+                    <div class="fieldDescription">Without that, complete series get no badge. Jellyfin can look episodes up on TMDb, with the TMDb plugin it comes with.</div>
+                    <div id="sbSetupLibraries" style="margin:.8em 0;"></div>
+                    <div style="display:flex;gap:1em;align-items:center;flex-wrap:wrap;">
+                        <button id="sbSetup" is="emby-button" type="button" class="raised button-submit emby-button">Turn on</button>
+                        <span id="sbSetupStatus" class="fieldDescription"></span>
+                    </div>
+                    <div class="fieldDescription" style="margin-top:.8em;">This turns on <i>Create missing episodes</i> in the TMDb plugin and scans the checked libraries. Missing episodes are then also listed in Jellyfin itself, for users with <i>Display missing episodes within seasons</i> turned on in their display settings.</div>
                 </div>
 
                 <div class="checkboxContainer">
@@ -29,6 +35,13 @@
                         <input id="sbShowOnSeries" type="checkbox" is="emby-checkbox" />
                         <span>Show badges on series posters</span>
                     </label>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="sbInPosters" type="checkbox" is="emby-checkbox" />
+                        <span>Show badges in all apps (experimental)</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">The server draws the badges into the posters it sends, so TV and phone apps show them too. Your image files stay unchanged. Apps show a new badge once they load the library again.</div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label class="emby-checkbox-label">
@@ -124,7 +137,9 @@
             const page = document.querySelector('#seasonBadgeConfigPage');
             const $ = function (sel) { return page.querySelector(sel); };
             const norm = function (id) { return String(id || '').replace(/-/g, '').toLowerCase(); };
+            const tmdbId = 'b8715ed1-6c47-4528-9ad3-f72deb539cd4';
             let excludedSeries = []; // [{ Id, Name }]
+            let setupTimer;
             let searchTimer;
             let searchSeq = 0;
 
@@ -206,6 +221,107 @@
                 return isNaN(n) ? 2 : Math.min(Math.max(n, 0), 30);
             }
 
+            // ---- Missing episodes: turned on in the TMDb plugin that comes with Jellyfin ----
+            function getHealth() {
+                return ApiClient.getJSON(ApiClient.getUrl('SeasonBadge/Health'));
+            }
+
+            // Libraries with badges whose missing episodes nobody looks for
+            function unknownLibraries(health, excluded) {
+                const off = new Set((excluded || []).map(norm));
+                return ((health && health.libraries) || []).filter(function (l) {
+                    return !l.placeholders && !l.tmdbEnabled && !off.has(norm(l.id));
+                });
+            }
+
+            function renderSetup(health, excluded) {
+                const libs = health && health.tmdbAvailable ? unknownLibraries(health, excluded) : [];
+                $('#sbHealthWarning').style.display = libs.length ? '' : 'none';
+                const box = $('#sbSetupLibraries');
+                box.innerHTML = '';
+                libs.forEach(function (l) {
+                    const label = document.createElement('label');
+                    label.className = 'emby-checkbox-label';
+                    const input = document.createElement('input');
+                    input.type = 'checkbox';
+                    input.setAttribute('is', 'emby-checkbox');
+                    input.className = 'sbSetupLibrary';
+                    input.dataset.id = l.id;
+                    input.checked = true;
+                    const span = document.createElement('span');
+                    span.textContent = l.name;
+                    label.appendChild(input);
+                    label.appendChild(span);
+                    box.appendChild(label);
+                });
+            }
+
+            // Counts the placeholders while the scan runs, until no more come or the page is left
+            function watchSetup(ids, last, quiet) {
+                clearTimeout(setupTimer);
+                setupTimer = setTimeout(function () {
+                    if (!page.isConnected || page.classList.contains('hide')) return;
+                    getHealth().then(function (health) {
+                        const found = health.libraries.reduce(function (sum, l) {
+                            return sum + (ids.indexOf(norm(l.id)) !== -1 ? l.placeholders : 0);
+                        }, 0);
+                        const still = found === last ? quiet + 1 : 0;
+                        const status = $('#sbSetupStatus');
+                        if (still >= 6) {
+                            if (found) {
+                                $('#sbHealthWarning').style.borderLeftColor = '#2e7d32';
+                                $('#sbHealthWarning').style.background = 'rgba(46,125,50,.15)';
+                            }
+                            status.textContent = found
+                                ? 'Done: ' + found + ' missing episode' + (found === 1 ? '' : 's') + ' found.'
+                                : 'No missing episodes found so far. Large libraries can take longer.';
+                            return;
+                        }
+                        status.textContent = 'Looking for missing episodes… ' + found + ' found';
+                        watchSetup(ids, found, still);
+                    }).catch(function () { watchSetup(ids, last, quiet + 1); });
+                }, 5000);
+            }
+
+            $('#sbSetup').addEventListener('click', function () {
+                const button = $('#sbSetup');
+                const status = $('#sbSetupStatus');
+                const ids = Array.prototype.slice.call(page.querySelectorAll('.sbSetupLibrary'))
+                    .filter(function (i) { return i.checked; })
+                    .map(function (i) { return i.dataset.id; });
+                if (!ids.length) {
+                    status.textContent = 'Choose a library first.';
+                    return;
+                }
+                button.disabled = true;
+                status.textContent = 'Turning on…';
+                ApiClient.getPluginConfiguration(tmdbId).then(function (config) {
+                    // One switch for all libraries listed: those there for upcoming episodes get missing ones too
+                    const enabled = config.EnabledMissingEpisodeLibraries || [];
+                    const known = new Set(enabled.map(norm));
+                    config.ImportMissingEpisodes = true;
+                    config.EnabledMissingEpisodeLibraries = enabled.concat(ids.filter(function (id) { return !known.has(norm(id)); }));
+                    return ApiClient.updatePluginConfiguration(tmdbId, config);
+                }).then(function () {
+                    return Promise.all(ids.map(function (id) {
+                        return ApiClient.refreshItem(id, {
+                            Recursive: true,
+                            MetadataRefreshMode: 'Default',
+                            ImageRefreshMode: 'Default',
+                            ReplaceAllMetadata: false,
+                            ReplaceAllImages: false
+                        });
+                    }));
+                }).then(function () {
+                    status.textContent = 'Looking for missing episodes…';
+                    watchSetup(ids.map(norm), -1, 0);
+                }).catch(function (e) {
+                    console.error('[season-badge]', e);
+                    button.disabled = false;
+                    status.textContent = 'Could not turn it on. Check the server log.';
+                });
+            });
+
             $('#sbSonarrTest').addEventListener('click', function () {
                 const status = $('#sbSonarrStatus');
                 status.textContent = 'Testing…';
@@ -261,6 +377,7 @@
                     const config = results[0];
                     $('#sbShowOnSeasons').checked = config.ShowOnSeasons;
                     $('#sbShowOnSeries').checked = config.ShowOnSeries;
+                    $('#sbInPosters').checked = !!config.BadgesInPosters;
                     $('#sbIncludeSpecials').checked = config.IncludeSpecials;
                     $('#sbHideComplete').checked = config.HideComplete;
                     $('#sbHighlightMissing').checked = config.HighlightMissingEpisodes;
@@ -277,8 +394,11 @@
                     });
                     renderExcludedSeries();
 
-                    ApiClient.getJSON(ApiClient.getUrl('SeasonBadge/Health')).then(function (health) {
-                        $('#sbHealthWarning').style.display = health && health.missingEpisodes === 0 ? '' : 'none';
+                    clearTimeout(setupTimer);
+                    $('#sbSetup').disabled = false;
+                    $('#sbSetupStatus').textContent = '';
+                    getHealth().then(function (health) {
+                        renderSetup(health, config.ExcludedLibraryIds);
                     }).catch(function () {});
 
                     if (!ids.length) return;
@@ -306,6 +426,7 @@
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     config.ShowOnSeasons = $('#sbShowOnSeasons').checked;
                     config.ShowOnSeries = $('#sbShowOnSeries').checked;
+                    config.BadgesInPosters = $('#sbInPosters').checked;
                     config.IncludeSpecials = $('#sbIncludeSpecials').checked;
                     config.HideComplete = $('#sbHideComplete').checked;
                     config.HighlightMissingEpisodes = $('#sbHighlightMissing').checked;

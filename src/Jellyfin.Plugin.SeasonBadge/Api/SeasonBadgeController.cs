@@ -15,8 +15,15 @@ public record BadgeResult(
     [property: JsonPropertyName("have")] int Have,
     [property: JsonPropertyName("total")] int Total);
 
+public record LibraryHealth(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("placeholders")] int Placeholders,
+    [property: JsonPropertyName("tmdbEnabled")] bool TmdbEnabled);
+
 public record HealthResult(
-    [property: JsonPropertyName("missingEpisodes")] int MissingEpisodes);
+    [property: JsonPropertyName("tmdbAvailable")] bool TmdbAvailable,
+    [property: JsonPropertyName("libraries")] IReadOnlyList<LibraryHealth> Libraries);
 
 public record IncompleteSeason(
     [property: JsonPropertyName("id")] string Id,
@@ -69,13 +76,17 @@ public class SeasonBadgeController : ControllerBase
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly StatsService _stats;
+    private readonly PlaceholderService _placeholders;
+    private readonly BadgeCounts _counts;
     private readonly IHttpClientFactory _httpClientFactory;
 
-    public SeasonBadgeController(ILibraryManager libraryManager, IUserManager userManager, StatsService stats, IHttpClientFactory httpClientFactory)
+    public SeasonBadgeController(ILibraryManager libraryManager, IUserManager userManager, StatsService stats, PlaceholderService placeholders, BadgeCounts counts, IHttpClientFactory httpClientFactory)
     {
         _libraryManager = libraryManager;
         _userManager = userManager;
         _stats = stats;
+        _placeholders = placeholders;
+        _counts = counts;
         _httpClientFactory = httpClientFactory;
     }
 
@@ -89,7 +100,8 @@ public class SeasonBadgeController : ControllerBase
     }
 
     /// <summary>
-    /// Gets have/total counts for the given season and series ids (comma separated).
+    /// Gets have/total counts for the given season and series ids (comma separated). Those nothing is known about
+    /// (no placeholders, so missing episodes would go unnoticed) are left out.
     /// </summary>
     [HttpGet("Stats")]
     public ActionResult<Dictionary<string, BadgeResult>> GetStats([FromQuery] string? ids, CancellationToken cancellationToken)
@@ -101,9 +113,6 @@ public class SeasonBadgeController : ControllerBase
         }
 
         PluginConfiguration cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        HashSet<Guid> excludedLibraries = ToGuids(cfg.ExcludedLibraryIds);
-        HashSet<Guid> excludedSeries = ToGuids(cfg.ExcludedSeriesIds);
-        int graceDays = PluginConfiguration.SanitizeGraceDays(cfg.GraceDays);
         Dictionary<string, BadgeResult> result = new();
 
         IEnumerable<string> requested = (ids ?? string.Empty)
@@ -121,30 +130,13 @@ public class SeasonBadgeController : ControllerBase
             }
 
             BaseItem? item = _libraryManager.GetItemById(id);
-            Series? series = item switch
-            {
-                Series s => s,
-                Season season => _libraryManager.GetItemById(season.SeriesId != Guid.Empty ? season.SeriesId : season.FindSeriesId()) as Series,
-                _ => null
-            };
-
-            if (item is null || series is null || !item.IsVisible(user) || !series.IsVisible(user) || excludedSeries.Contains(series.Id))
+            Series? series = _counts.SeriesOf(item);
+            if (item is null || series is null || !item.IsVisible(user) || !series.IsVisible(user))
             {
                 continue;
             }
 
-            if (excludedLibraries.Count > 0
-                && _libraryManager.GetCollectionFolders(series).Any(f => excludedLibraries.Contains(f.Id)))
-            {
-                continue;
-            }
-
-            SeriesStats stats = _stats.GetSeriesStats(series, user, graceDays);
-            Counts? counts = item is Series
-                ? stats.ForSeries(cfg.IncludeSpecials)
-                : stats.Seasons.GetValueOrDefault(item.Id);
-
-            if (counts is not null && counts.Total > 0)
+            if (_counts.Get(item, user, cfg) is { } counts)
             {
                 result[raw] = new BadgeResult(counts.Have, counts.Total);
             }
@@ -167,8 +159,6 @@ public class SeasonBadgeController : ControllerBase
         }
 
         PluginConfiguration cfg = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        HashSet<Guid> excludedLibraries = ToGuids(cfg.ExcludedLibraryIds);
-        HashSet<Guid> excludedSeries = ToGuids(cfg.ExcludedSeriesIds);
         int graceDays = PluginConfiguration.SanitizeGraceDays(cfg.GraceDays);
         List<IncompleteSeries> result = new();
 
@@ -182,13 +172,7 @@ public class SeasonBadgeController : ControllerBase
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (item is not Series series || excludedSeries.Contains(series.Id))
-            {
-                continue;
-            }
-
-            if (excludedLibraries.Count > 0
-                && _libraryManager.GetCollectionFolders(series).Any(f => excludedLibraries.Contains(f.Id)))
+            if (item is not Series series || _counts.IsExcluded(series, cfg))
             {
                 continue;
             }
@@ -246,13 +230,17 @@ public class SeasonBadgeController : ControllerBase
     }
 
     /// <summary>
-    /// Reports how many missing-episode placeholders exist, so the settings page can warn when there are none.
+    /// Reports per library whether missing-episode placeholders exist, so the settings page can offer to turn them on.
     /// </summary>
     [HttpGet("Health")]
     [Authorize(Policy = "RequiresElevation")]
     public ActionResult<HealthResult> GetHealth()
     {
-        return new HealthResult(_stats.CountMissingEpisodes());
+        return new HealthResult(
+            _placeholders.TmdbAvailable,
+            _placeholders.GetLibraries()
+                .Select(l => new LibraryHealth(l.Id.ToString("N"), l.Name, l.Placeholders, l.TmdbEnabled))
+                .ToList());
     }
 
     /// <summary>
@@ -360,24 +348,5 @@ public class SeasonBadgeController : ControllerBase
     {
         string? claim = User.FindFirst("Jellyfin-UserId")?.Value;
         return Guid.TryParse(claim, out Guid userId) ? _userManager.GetUserById(userId) : null;
-    }
-
-    private static HashSet<Guid> ToGuids(IEnumerable<string>? values)
-    {
-        HashSet<Guid> set = new();
-        if (values is null)
-        {
-            return set;
-        }
-
-        foreach (string value in values)
-        {
-            if (Guid.TryParse(value, out Guid guid))
-            {
-                set.Add(guid);
-            }
-        }
-
-        return set;
     }
 }

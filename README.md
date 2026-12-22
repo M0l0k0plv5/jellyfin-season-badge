@@ -6,6 +6,7 @@ Shows at a glance whether a season or series is complete in your Jellyfin librar
 
 - **✓ 13** (green): all aired episodes are present
 - **11/13** (red): episodes are missing — hover for the exact count
+- no badge: nobody has checked whether episodes are missing (see [Missing episodes](#missing-episodes))
 
 Badges appear on season posters and on series posters in the library. Series badges count all seasons except Specials (configurable). Unaired episodes are ignored, so an ongoing season isn't flagged as incomplete, and freshly aired ones get a grace period of two days. Files with several episodes (`S01E01-E02`) count as every episode they contain. Inside a season, missing episodes are highlighted in the episode list. Badges move out of the way of overlays from other plugins, such as the quality tags of Jellyfin Enhanced.
 
@@ -13,11 +14,18 @@ Badges appear on season posters and on series posters in the library. Series bad
 
 ## Requirements
 
-- Jellyfin 12.x (web client)
-- A metadata provider that creates placeholders for missing episodes, enabled for your TV library (e.g. the TheTVDB plugin's *Missing Episode Fetcher*)
-- **Display missing episodes within seasons** enabled in your user settings (Profile → Display)
+- Jellyfin 12.x
+- Jellyfin has to know which episodes are missing, see below
 
-If missing episodes don't show up inside a season in Jellyfin itself, there is nothing to count. The plugin's settings page warns you when no placeholders exist.
+### Missing episodes
+
+Jellyfin 12 can look up missing episodes on TMDb by itself; it's just off by default. Open Dashboard → Plugins → Season Badge: if a TV library has no missing episodes yet, choose the libraries and click **Turn on**. That turns on *Create missing episodes* in the TMDb plugin that comes with Jellyfin and scans the libraries. Series need a TMDb id, which they have if TMDb identified them.
+
+To turn it off again, go to Dashboard → Plugins → TMDb. Jellyfin then removes the missing episodes it added.
+
+Other providers that create missing episodes work too, such as the TheTVDB plugin's *Missing Episode Fetcher*.
+
+Users with **Display missing episodes within seasons** enabled (Profile → Display) also see the missing episodes listed in Jellyfin. The badges don't need that setting; the highlight in episode lists does.
 
 ## Installation (plugin, recommended)
 
@@ -34,6 +42,7 @@ The plugin injects the script into the web client through the [File Transformati
 Dashboard → Plugins → Season Badge:
 
 - badges on season posters, series posters, or both
+- show badges in all apps (experimental, see below)
 - count specials in series badges
 - only show badges when episodes are missing
 - grace period: days after the air date before an episode counts as missing (default 2)
@@ -44,6 +53,14 @@ Dashboard → Plugins → Season Badge:
 - Sonarr URL and API key (optional, see below)
 
 Saved changes reach open web clients within about 30 seconds, no reload needed.
+
+### Badges in all apps (experimental)
+
+Normally the badges are added by a script, so only the web client shows them. With **Show badges in all apps** the server draws them into the series and season posters it sends, so TV and phone apps show them too. Your image files stay unchanged; the drawn posters are kept in Jellyfin's cache folder, which Jellyfin tidies up itself.
+
+- Apps show a changed badge once they load the library again.
+- The counts cover the whole library, not just what a user may see.
+- Drawn badges can't move out of the way of other overlays.
 
 ### Incomplete series overview
 
@@ -70,17 +87,19 @@ With the plugin, the web client sends the ids of all visible season and series p
 
 Counts are cached on the server and refreshed automatically when episodes, seasons or series change. In script-only mode the browser fetches each series' episodes itself.
 
-Nothing in your library is changed; the plugin only reads data. The only thing it sends anywhere is the optional Sonarr search you start yourself.
+A complete badge is only shown if a missing episode would be noticed: the library has missing episodes, or Jellyfin's TMDb plugin looks for them and the series has a TMDb id. Script-only mode checks whether the server knows any missing episode at all.
+
+The plugin only reads your library. It changes the TMDb plugin's settings only when you click **Turn on**, and the only thing it sends anywhere is the optional Sonarr search you start yourself.
 
 ## Troubleshooting
 
-- **No badges:** check that missing episodes are visible inside a season first. Make sure File Transformation is installed and the *Season Badge Startup* task ran (Dashboard → Scheduled Tasks). Then open the browser console (`F12`) and look for `[season-badge]` messages.
-- **Every season shows as complete:** placeholders haven't been created yet. Run *Refresh metadata* on the series or library.
+- **No badges on complete series:** Jellyfin doesn't know about missing episodes there. See [Missing episodes](#missing-episodes); the series may also lack a TMDb id.
+- **No badges at all:** make sure File Transformation is installed and the *Season Badge Startup* task ran (Dashboard → Scheduled Tasks). Then open the browser console (`F12`) and look for `[season-badge]` messages.
 - **Badges gone after a Jellyfin update:** the web client's markup may have changed. Please open an issue with your Jellyfin version.
 
 ## Limitations
 
-- Web client only. Native TV apps won't show badges.
+- Other apps than the web client show badges only with the experimental setting above.
 - Episodes without an air date are treated as unaired.
 - Air dates have no time of day. With the grace period set to 0, an episode airing tonight counts as missing from midnight UTC.
 - The missing-episode highlight needs a browser with CSS `:has()` and `color-mix()` support (all current browsers).
@@ -98,4 +117,4 @@ dotnet build src/Jellyfin.Plugin.SeasonBadge
 
 ## License
 
-MIT
+MIT. The digits drawn into posters are outlines from [Inter](https://github.com/rsms/inter), SIL Open Font License 1.1.

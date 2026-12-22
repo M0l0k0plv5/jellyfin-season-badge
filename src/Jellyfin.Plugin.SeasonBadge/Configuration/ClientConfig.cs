@@ -35,8 +35,8 @@ public sealed record ClientConfig(
     public static ClientConfig From(PluginConfiguration cfg)
     {
         return new ClientConfig(
-            cfg.ShowOnSeasons,
-            cfg.ShowOnSeries,
+            cfg.ShowOnSeasons && !cfg.BadgesInPosters, // already in the pictures
+            cfg.ShowOnSeries && !cfg.BadgesInPosters,
             cfg.IncludeSpecials,
             cfg.HideComplete,
             cfg.HighlightMissingEpisodes,

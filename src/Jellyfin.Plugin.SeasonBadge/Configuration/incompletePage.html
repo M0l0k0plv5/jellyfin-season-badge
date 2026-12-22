@@ -243,7 +243,7 @@
 
                 const missing = item.missing || [];
                 if (missing.length) {
-                    const toggle = el('a', 'display:inline-block;margin-top:.4em;font-size:.85em;cursor:pointer;opacity:.8;text-decoration:underline;',
+                    const toggle = el('a', 'display:inline-block;margin-top:.4em;font-size:.85em;cursor:pointer;opacity:.8;color:inherit;text-decoration:underline;',
                         'Show ' + missing.length + ' missing episode' + (missing.length === 1 ? '' : 's'));
                     toggle.href = '#';
                     toggle.setAttribute('role', 'button');
@@ -300,11 +300,20 @@
                 return row;
             }
 
+            let unknown = []; // names of libraries without placeholders: nothing is known about their series
+
             function renderSummary() {
                 const missing = series.reduce(function (sum, s) { return sum + s.total - s.have; }, 0);
                 $('#sbSummary').textContent = series.length
                     ? series.length + ' series with missing episodes, ' + missing + ' episodes missing in total. Unaired episodes, episodes within the grace period and excluded series are not counted.'
-                    : 'All series are complete.';
+                    : unknown.length ? '' : 'All series are complete.';
+                if (unknown.length) {
+                    const note = el('div', 'margin-top:.6em;', 'Not checked: ' + unknown.join(', ') + '. Jellyfin doesn\'t know which episodes are missing there. ');
+                    const link = el('a', 'color:inherit;', 'Turn it on in the Season Badge settings');
+                    link.href = '#/configurationpage?name=' + encodeURIComponent('Season Badge');
+                    note.appendChild(link);
+                    $('#sbSummary').appendChild(note);
+                }
             }
 
             function visible() {
@@ -332,10 +341,11 @@
                     series = results[0] || [];
                     color = safeColor(results[1].IncompleteColor, DEFAULT_COLOR);
                     sonarr = !!(results[1].SonarrUrl && results[1].SonarrApiKey);
+                    const off = (results[1].ExcludedLibraryIds || []).map(norm);
+                    unknown = ((results[2] && results[2].libraries) || []).filter(function (l) {
+                        return !l.placeholders && !l.tmdbEnabled && off.indexOf(norm(l.id)) === -1;
+                    }).map(function (l) { return l.name; });
                     renderSummary();
-                    if (!series.length && results[2] && results[2].missingEpisodes === 0) {
-                        $('#sbSummary').textContent = 'No missing-episode placeholders found, so nothing can be counted yet. Enable a metadata provider that creates them (e.g. TheTVDB plugin: Missing Episode Fetcher) and refresh your TV library metadata.';
-                    }
                     renderList();
                 }).catch(function (e) {
                     console.error('[season-badge]', e);

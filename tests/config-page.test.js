@@ -7,7 +7,7 @@ const PAGE = 'src/Jellyfin.Plugin.SeasonBadge/Configuration/configPage.html';
 test('settings load and save round-trip', async () => {
   const state = {
     config: {
-      ShowOnSeasons: true, ShowOnSeries: false, IncludeSpecials: true, HideComplete: false,
+      ShowOnSeasons: true, ShowOnSeries: false, BadgesInPosters: true, IncludeSpecials: true, HideComplete: false,
       HighlightMissingEpisodes: true, Position: 'bottom-left', CompleteColor: '#00ff00', IncompleteColor: '#ff0000',
       ExcludedLibraryIds: ['lib2'], ExcludedSeriesIds: ['s9']
     }
@@ -15,7 +15,7 @@ test('settings load and save round-trip', async () => {
   const api = {
     getCurrentUserId: () => 'user',
     getUrl: (p) => p,
-    getJSON: async () => ({ missingEpisodes: 0 }),
+    getJSON: async () => ({ tmdbAvailable: true, libraries: [{ id: 'lib1', name: 'Shows', placeholders: 0, tmdbEnabled: false }] }),
     getVirtualFolders: async () => [
       { ItemId: 'lib1', Name: 'Shows', CollectionType: 'tvshows' },
       { ItemId: 'lib2', Name: 'Anime', CollectionType: 'tvshows' },
@@ -114,4 +114,47 @@ test('grace period and Sonarr settings round-trip, connection test posts the for
   assert.strictEqual(state.config.GraceDays, 30);
   assert.strictEqual(state.config.SonarrUrl, 'http://nas:8989');
   assert.strictEqual(state.config.SonarrApiKey, 'abc');
+});
+
+function setupApi(libraries, tmdb, calls) {
+  return {
+    getCurrentUserId: () => 'user',
+    getUrl: (p) => p,
+    getJSON: async () => ({ tmdbAvailable: true, libraries }),
+    getVirtualFolders: async () => [],
+    getItems: async () => ({ Items: [] }),
+    getPluginConfiguration: async (id) => (id.startsWith('b8715ed1') ? JSON.parse(JSON.stringify(tmdb)) : { ExcludedLibraryIds: ['off-1'] }),
+    updatePluginConfiguration: async (id, c) => { calls.push(['save', id, c]); return {}; },
+    refreshItem: async (id, options) => { calls.push(['scan', id, options.MetadataRefreshMode, options.ReplaceAllMetadata]); }
+  };
+}
+
+test('missing episodes are turned on in the TMDb plugin for the checked libraries', async () => {
+  const calls = [];
+  const libraries = [
+    { id: 'shows', name: 'Shows', placeholders: 0, tmdbEnabled: false },
+    { id: 'anime', name: 'Anime', placeholders: 0, tmdbEnabled: false },
+    { id: 'off1', name: 'Without badges', placeholders: 0, tmdbEnabled: false },
+    { id: 'tvdb', name: 'From TheTVDB', placeholders: 7, tmdbEnabled: false },
+    { id: 'done', name: 'Nothing missing', placeholders: 0, tmdbEnabled: true }
+  ];
+  const tmdb = { MaxCastMembers: 15, ImportMissingEpisodes: false, EnabledMissingEpisodeLibraries: ['done'] };
+  const { d } = pluginPage(PAGE, setupApi(libraries, tmdb, calls));
+  await wait(200);
+  const boxes = [...d.querySelectorAll('.sbSetupLibrary')];
+  assert.deepStrictEqual(boxes.map((b) => b.dataset.id), ['shows', 'anime']);
+  boxes[1].checked = false;
+  d.querySelector('#sbSetup').click();
+  await wait(100);
+  assert.strictEqual(calls.length, 2);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[0][2])),
+    { MaxCastMembers: 15, ImportMissingEpisodes: true, EnabledMissingEpisodeLibraries: ['done', 'shows'] });
+  assert.deepStrictEqual(calls[1], ['scan', 'shows', 'Default', false]);
+  assert.match(d.querySelector('#sbSetupStatus').textContent, /Looking/);
+});
+
+test('no setup box when every library is taken care of', async () => {
+  const { d } = pluginPage(PAGE, setupApi([{ id: 'a', name: 'A', placeholders: 0, tmdbEnabled: true }], {}, []));
+  await wait(200);
+  assert.strictEqual(d.querySelector('#sbHealthWarning').style.display, 'none');
 });

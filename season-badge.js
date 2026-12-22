@@ -43,6 +43,7 @@
 
   const FLAG = 'data-cbadge';
   const TTL = 60000;
+  const NONE_TTL = 10000; // no counts: they may come any moment, e.g. while the library is scanned
   const CONFIG_TTL = 30000;
   const BATCH = 40;
   const MAX_STATS_CACHE = 500;
@@ -206,7 +207,7 @@
 
   function cached(userId, id) {
     const e = statsCache.get(cacheKey(userId, id));
-    return e && Date.now() - e.at < TTL ? e : null;
+    return e && Date.now() - e.at < (e.value ? TTL : NONE_TTL) ? e : null;
   }
 
   async function fetchServer(c, userId, ids) {
@@ -292,6 +293,19 @@
     return { seasons: seasons, all: all };
   }
 
+  // Without any placeholder a missing episode would go unnoticed, so "complete" would be a guess
+  let placeholders = null; // { at, promise }
+
+  function hasPlaceholders(c, userId) {
+    if (placeholders && Date.now() - placeholders.at < TTL) return placeholders.promise;
+    const url = c.getUrl('Items', { UserId: userId, IsMissing: true, IncludeItemTypes: 'Episode', Recursive: true, Limit: 0 });
+    placeholders = {
+      at: Date.now(),
+      promise: c.getJSON(url).then(function (res) { return !!(res && res.TotalRecordCount); }, function () { return false; })
+    };
+    return placeholders.promise;
+  }
+
   function seriesStats(c, userId, seriesId) {
     const key = cacheKey(userId, seriesId);
     const now = Date.now();
@@ -310,6 +324,11 @@
   }
 
   async function clientStats(c, userId, card) {
+    const s = await countCard(c, userId, card);
+    return s && s.have >= s.total && !(await hasPlaceholders(c, userId)) ? null : s;
+  }
+
+  async function countCard(c, userId, card) {
     const id = card.getAttribute('data-id');
     if (card.getAttribute('data-type') === 'Series') {
       const s = await seriesStats(c, userId, id);
@@ -328,6 +347,7 @@
     generation++;
     statsCache.clear();
     seriesCache.clear();
+    placeholders = null;
     document.querySelectorAll('.season-complete-badge').forEach(function (b) { b.remove(); });
     document.querySelectorAll('[' + FLAG + ']').forEach(function (card) { card.removeAttribute(FLAG); });
   }
