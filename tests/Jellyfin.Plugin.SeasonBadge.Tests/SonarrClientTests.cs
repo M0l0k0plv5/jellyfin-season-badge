@@ -104,6 +104,27 @@ public class SonarrClientTests
     }
 
     [Fact]
+    public async Task NeverSearchesAnotherSeries()
+    {
+        (SonarrClient client, FakeSonarr fake) = Create();
+        fake.Respond = _ => (HttpStatusCode.OK, """[{"id":7,"tvdbId":999}]""");
+
+        await Assert.ThrowsAsync<SonarrException>(() => client.SearchAsync(1, new[] { (1, 1) }, CancellationToken.None));
+        Assert.Single(fake.Requests);
+    }
+
+    [Theory]
+    [InlineData("http://nas:8989", "http://NAS:8989/", true)]
+    [InlineData("http://nas:8989", "http://other:8989", false)]
+    [InlineData("http://nas:8989/sonarr", "http://nas:8989", false)]
+    [InlineData("", "http://nas:8989", false)]
+    public void SavedKeyOnlyForSavedServer(string saved, string entered, bool same)
+    {
+        Assert.True(SonarrClient.TryParseBaseUri(entered, out Uri uri));
+        Assert.Equal(same, SonarrClient.IsSameServer(saved, uri));
+    }
+
+    [Fact]
     public async Task WrongApiKey()
     {
         (SonarrClient client, FakeSonarr fake) = Create();

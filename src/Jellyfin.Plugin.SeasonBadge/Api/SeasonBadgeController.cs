@@ -315,7 +315,7 @@ public class SeasonBadgeController : ControllerBase
     }
 
     /// <summary>
-    /// Checks a Sonarr URL and API key (the saved key is used when none is given).
+    /// Checks a Sonarr URL and API key (without a key the saved one is used, but only for the saved URL).
     /// </summary>
     [HttpPost("Sonarr/Test")]
     [Authorize(Policy = "RequiresElevation")]
@@ -326,7 +326,13 @@ public class SeasonBadgeController : ControllerBase
             return new SonarrResponse(false, "Enter the Sonarr URL, e.g. http://localhost:8989.");
         }
 
-        string? apiKey = string.IsNullOrWhiteSpace(request?.ApiKey) ? Plugin.Instance?.Configuration.SonarrApiKey : request.ApiKey.Trim();
+        string? apiKey = request?.ApiKey?.Trim();
+        PluginConfiguration? cfg = Plugin.Instance?.Configuration;
+        if (string.IsNullOrEmpty(apiKey) && SonarrClient.IsSameServer(cfg?.SonarrUrl, baseUri))
+        {
+            apiKey = cfg?.SonarrApiKey;
+        }
+
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             return new SonarrResponse(false, "Enter the API key (Sonarr: Settings > General).");

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Usage: ./release.sh 1.0.0
 set -eu
+cd "$(dirname "$0")"
 V="${1:?usage: ./release.sh 1.0.0}"
 if ! printf '%s\n' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
     echo "error: version must match X.Y.Z (got '$V')" >&2
@@ -19,7 +20,6 @@ VERSION="$V.0"
 ZIP="season-badge_$VERSION.zip"
 REPO="M0l0k0plv5/jellyfin-season-badge"
 export PATH="/usr/local/share/dotnet:$HOME/.dotnet:$PATH"
-cd "$(dirname "$0")"
 
 cleanup() {
     rm -rf out "$ZIP" manifest.json

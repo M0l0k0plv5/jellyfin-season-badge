@@ -58,6 +58,12 @@ public sealed class SonarrClient
     }
 
     /// <summary>
+    /// Whether two base URLs are the same Sonarr, so that a key saved for one may be sent to the other.
+    /// </summary>
+    public static bool IsSameServer(string? saved, Uri baseUri) =>
+        TryParseBaseUri(saved, out Uri savedUri) && savedUri == baseUri;
+
+    /// <summary>
     /// Returns the Sonarr version, to check URL and API key.
     /// </summary>
     public async Task<string> GetVersionAsync(CancellationToken cancellationToken)
@@ -73,7 +79,8 @@ public sealed class SonarrClient
     {
         List<SonarrSeries>? series = await SendAsync<List<SonarrSeries>>(
             HttpMethod.Get, "api/v3/series?tvdbId=" + tvdbId, null, cancellationToken).ConfigureAwait(false);
-        SonarrSeries? match = series?.FirstOrDefault(s => s.TvdbId == tvdbId) ?? series?.FirstOrDefault();
+        // Older Sonarr versions ignore the filter and answer with every series: only the same id counts.
+        SonarrSeries? match = series?.FirstOrDefault(s => s.TvdbId == tvdbId);
         if (match is null)
         {
             throw new SonarrException("This series is not in Sonarr.");
